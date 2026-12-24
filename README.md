@@ -76,4 +76,13 @@ It puts a separate copy of that version in `~/.local/share/data-hygiene`, with i
 
 `check` runs the style check and every test file at the same time, in about 30 seconds.
 
+## Make a change
+
+1. Work on a branch, and add a test that fails before the change and passes after it.
+2. Run `./check`, then `tools/baseline.py` if you have the reviewed projects. It shows what changed in their findings.
+3. Open a pull request. GitHub runs `check` on Python 3.11 and 3.14, and looks for known security problems in the packages the tool uses.
+4. Have a fresh AI reviewer read the change, one that didn't help to write it.
+
+**Open gap:** no person reviews changes yet. An AI review isn't a replacement for one.
+
 `docs/original-tool-review.md` explains what was kept from the tool that inspired this one, `kephas-here/zero-slopiness`.
