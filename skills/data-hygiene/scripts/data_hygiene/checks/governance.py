@@ -1,0 +1,243 @@
+"""Checks on secrets, personal data and open access."""
+
+import csv
+import io
+import re
+from collections.abc import Iterator
+
+from ..model import Finding
+from ..project import Project
+from ..redact import find_secrets
+from .registry import by_file, check
+from .sql import PERSONAL
+
+SETTINGS = (".env", ".ini", ".cfg", ".conf", ".properties", ".yml", ".yaml", ".toml", ".example", ".sample")
+EMAIL = re.compile(
+    r"\b[\w.+-]+@(?!example\.|test\.|localhost)[\w-]+\.(?!invalid|example|test|local\b)[a-z]{2,}\b", re.I
+)
+MAX_HISTORY_BYTES = 40_000_000
+LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
+
+
+@check("GOV-01")
+def secrets_in_files(project: Project) -> Iterator[Finding]:
+    """Look in every file git would share. The value is never stored or shown."""
+    if "_secrets" not in project.__dict__:
+        project.__dict__["_secrets"] = list(search_files(project))
+    yield from project.__dict__["_secrets"]
+
+
+def search_files(project: Project) -> Iterator[Finding]:
+    for file in [*project.files, *project.cells]:
+        text = file.text + ("\n" + file.outputs if file.cell else "")
+        for position, kind in find_secrets(text, settings_file=file.path.endswith(SETTINGS)):
+            line = min(text.count("\n", 0, position) + 1, len(file.lines) or 1)
+            # Tests often hold made-up passwords, though a real one there is just as serious.
+            confidence, risk = ("possible", "high") if file.is_test else ("likely", "")
+            yield Finding("GOV-01", file.label, line, f"This looks like a real {kind}", "[hidden]", confidence, risk)
+
+
+@check("GOV-01")
+def secrets_in_history(project: Project) -> Iterator[Finding]:
+    """Look at lines that earlier commits added, including ones deleted since."""
+    if not project.has_git:
+        return
+    names = set(
+        project.git("log", "--all", "--format=", "--name-only", "--diff-filter=A", "--", "*.env", ".env.*").split()
+    )
+    for name in sorted(names):
+        if not name.endswith((".example", ".sample", ".template")):
+            yield Finding("GOV-01", name, 0, "An .env file was committed at some point in the history", "", "certain")
+    log = project.git(
+        "log", "--all", "--no-ext-diff", "--no-textconv", "--no-color", "-p", "-U0", "--format=commit %h",
+        "--", ":!*.csv", ":!*.ipynb", ":!*.json", ":!*.lock", ":!*.svg", ":!*.jsonl",
+    )  # fmt: skip
+    if len(log) > MAX_HISTORY_BYTES:
+        log = log[:MAX_HISTORY_BYTES]
+        project.git_problems.append("the history is very long, so only the newest part was searched for secrets")
+    current = {(finding.path, finding.message) for finding in secrets_in_files(project)}
+    commit = path = ""
+    seen = set()
+    for line in log.splitlines():
+        if line.startswith("commit "):
+            commit = line[7:]
+        elif line.startswith("+++ b/"):
+            path = line[6:]
+        elif line.startswith("+") and re.search(r"(?i)pass|pwd|secret|key|token|://|AKIA|gh[pousr]_|xox|sk-", line):
+            for _, kind in find_secrets(line[1:], settings_file=path.endswith(SETTINGS)):
+                message = f"This looks like a real {kind}"
+                if (path, message) not in current and (path, kind) not in seen:
+                    seen.add((path, kind))
+                    note = f"{message} in the git history (commit {commit})"
+                    yield Finding("GOV-01", path, 0, note, "[hidden]", "possible")
+
+
+@check("GOV-02")
+def env_file_handling(project: Project) -> Iterator[Finding]:
+    tracked = [
+        path for path in project.tracked if re.search(r"(?:^|/)\.env(?:\.(?!example|sample|template)\w+)?$", path)
+    ]
+    if project.has_git:
+        for path in tracked:
+            yield Finding("GOV-02", path, 0, "The .env file is committed to git", "", "certain", "critical")
+    code = [*project.python, *project.shell, *project.compose]
+    uses = next(
+        (
+            file
+            for file in code
+            if re.search(r"load_dotenv|dotenv_values|\$\{\w*PASS\w*|source \.env|env_file", file.text)
+        ),
+        None,
+    )
+    ignored = any(
+        re.search(r"(?m)^\s*(?:\*\*/)?/?(?:\.env|\*\.env|\.env\*|\.env\.\*)\s*$", file.text)
+        for file in project.files
+        if file.name == ".gitignore"
+    )
+    if uses and not ignored:
+        yield Finding(
+            "GOV-02", ".gitignore", 0, ".gitignore doesn't cover .env, which this project uses", "", "certain"
+        )
+    if uses and not any(
+        re.search(r"\.env\.(?:example|sample|template)$|env\.example$", path) for path in project.paths
+    ):
+        yield Finding(
+            "GOV-02",
+            uses.path,
+            0,
+            "There is no .env.example showing which settings are needed",
+            "",
+            "certain",
+            "medium",
+        )
+    readme = project.readme
+    if readme:
+        for number, line in enumerate(readme.lines, 1):
+            if re.search(r"[├└]──\s*\.env\s*$", line):
+                message = "The README lists .env as part of the repository without saying git ignores it"
+                yield Finding("GOV-02", readme.path, number, message, line.strip(), "certain", "low")
+
+
+@check("GOV-03")
+def personal_data_in_logs(project: Project) -> Iterator[Finding]:
+    pattern = re.compile(
+        r"(?i)(?:logger|logging|log|print)[\w.]*\(.*(?:\{[^}]*|\.|\[[\"'])(?:email|phone|first_name|last_name|full_name|date_of_birth|national_id)\b"
+    )
+    found = [
+        Finding(
+            "GOV-03",
+            file.label,
+            number,
+            "Personal data may be written to the output or logs",
+            line.strip()[:90],
+            "possible",
+        )
+        for file in project.python
+        for number, line in enumerate(file.lines, 1)
+        if pattern.search(line) and not file.is_test
+    ]
+    yield from by_file(found)
+
+
+@check("GOV-05")
+def account_names_in_documents(project: Project) -> Iterator[Finding]:
+    account = re.compile(r"\b[a-z][a-z0-9]*_(?:admin|superuser|root|dba)\b")
+    found = []
+    for file in project.files:
+        if file.suffix in (".md", ".txt", ".log") and not project.is_supplied(file.path):
+            for number, line in enumerate(file.lines, 1):
+                match = account.search(line)
+                if match:
+                    message = f"The database account '{match[0]}' is named in a document"
+                    found.append(Finding("GOV-05", file.path, number, message, line.strip()[:90], "likely"))
+    yield from by_file(found)
+
+
+@check("GOV-08")
+def personal_data_in_samples(project: Project) -> Iterator[Finding]:
+    """Look at the column names of committed data files, and for email addresses in saved output."""
+    stated = " ".join(
+        file.text for file in project.documents if "readme" in file.name.lower() or "data" in file.name.lower()
+    )
+    is_made_up = re.search(
+        r"(?i)\b(?:synthetic|fictional|made[- ]up|fake|simulated|generated)\b[^.\n]{0,40}\b(?:data|records?|dataset)",
+        stated,
+    )
+    folders: dict[str, tuple[str, list[str]]] = {}
+    for path in project.paths:
+        if (
+            path.lower().endswith((".csv", ".tsv"))
+            and path in project.tracked
+            and not is_made_up
+            and not project.is_supplied(path)
+        ):
+            full = project.root / path
+            if full.is_symlink():
+                continue
+            with full.open(encoding="utf-8", errors="replace") as handle:
+                header = next(csv.reader(io.StringIO(handle.readline(20_000))), [])
+            personal = [name.strip() for name in header if PERSONAL.match(name.strip())]
+            if personal:
+                folders.setdefault(path.rpartition("/")[0], (path, personal))
+    for path, personal in folders.values():
+        message = f"Committed data has personal columns ({', '.join(personal)}), and nothing says it's made up"
+        yield Finding("GOV-08", path, 1, message, ", ".join(personal), "possible")
+    outputs = [(cell.label, 0, cell.outputs) for cell in project.cells]
+    outputs += [
+        (file.path, None, file.text) for file in project.files
+        if file.suffix in (".log", ".txt", ".json") and file.path in project.tracked and not project.is_supplied(file.path)
+    ]  # fmt: skip
+    for label, line, text in outputs:
+        match = EMAIL.search(text)
+        if match and "noreply" not in match[0]:
+            number = text.count("\n", 0, match.start()) + 1 if line is None else 0
+            yield Finding("GOV-08", label, number, "Saved output contains an email address", "[hidden]", "likely")
+
+
+@check("GOV-11")
+def open_ports(project: Project) -> Iterator[Finding]:
+    found = []
+    for file in project.compose:
+        in_ports = False
+        indent = 0
+        for number, line in enumerate(file.lines, 1):
+            bare = line.split(" #")[0].rstrip()
+            if re.match(r"\s*ports:\s*$", bare):
+                in_ports, indent = True, len(bare) - len(bare.lstrip())
+                continue
+            if in_ports and bare.strip():
+                deeper = len(bare) - len(bare.lstrip())
+                if not bare.lstrip().startswith("-") or deeper < indent:
+                    in_ports = False
+                    continue
+                value = bare.lstrip(" -").strip("\"'")
+                published = re.sub(r"\$\{[^}]*\}", "0", value)
+                if ":" in published and not re.match(r"127\.0\.0\.1:|localhost:|\[::1\]:", value):
+                    message = f"Port mapping {value} is open to the whole network"
+                    found.append(Finding("GOV-11", file.path, number, message, bare.strip(), "certain"))
+    for file in project.python:
+        for number, line in enumerate(file.lines, 1):
+            if re.search(r"""(?:host|bind)\s*=\s*["']0\.0\.0\.0["']|\(["']0\.0\.0\.0["'],""", line) and "#" not in line:
+                message = "This service listens on every network"
+                found.append(Finding("GOV-11", file.label, number, message, line.strip()[:90], "certain"))
+    yield from by_file(found)
+
+
+@check("GOV-12")
+def unencrypted_connections(project: Project) -> Iterator[Finding]:
+    address = re.compile(rf"http://(?!{LOCAL}|[\w-]+[:/]|\$|\{{|www\.w3\.org|schemas?\.)[\w-]+\.[\w.-]+")
+    for file in [*project.python, *project.shell, *project.compose]:
+        for number, line in enumerate(file.lines, 1):
+            if line.lstrip().startswith(("#", '"""')):
+                continue
+            if re.search(r"sslmode\s*=\s*['\"]?(?:disable|allow)", line):
+                yield Finding(
+                    "GOV-12",
+                    file.label,
+                    number,
+                    "Encryption is turned off for this connection",
+                    line.strip()[:90],
+                    "certain",
+                )
+            elif address.search(line):
+                yield Finding("GOV-12", file.label, number, "This address isn't encrypted", line.strip()[:90], "likely")

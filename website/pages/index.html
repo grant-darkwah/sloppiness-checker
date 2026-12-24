@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data hygiene checker</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a href="#" class="brand">Data hygiene checker</a>
+  <a href="#" id="again" hidden>Check another project</a>
+</header>
+
+<main id="start" class="narrow">
+  <h1>Check a data project before you submit it</h1>
+  <p class="lead">Paste a public GitHub link. You'll get the problems, most serious first, with a suggested fix for each.</p>
+
+  <form id="form" novalidate>
+    <div class="field">
+      <label for="link">GitHub link</label>
+      <input id="link" type="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/project" aria-describedby="form-error">
+    </div>
+
+    <fieldset>
+      <legend>What to check</legend>
+      <div id="checks"></div>
+      <button type="button" id="toggle" class="quiet">Clear all</button>
+    </fieldset>
+
+    <details class="field">
+      <summary>Leave out files the lab gave you</summary>
+      <label for="supplied">One file or folder on each line. They won't be judged as your work.</label>
+      <textarea id="supplied" rows="4" spellcheck="false" placeholder="docker-compose.yml&#10;resources/"></textarea>
+    </details>
+
+    <p id="form-error" class="error" role="alert"></p>
+    <button id="go" class="main">Check project</button>
+    <p class="small">The project is copied to this computer, read, then deleted. Its code is never run and nothing is changed on GitHub.</p>
+  </form>
+</main>
+
+<main id="working" class="narrow" hidden>
+  <h1 id="working-name"></h1>
+  <p id="working-step" role="status"></p>
+  <progress id="bar" aria-label="Progress"></progress>
+  <button type="button" id="cancel" class="quiet">Cancel</button>
+</main>
+
+<main id="stopped" class="narrow" hidden>
+  <h1 id="stopped-title"></h1>
+  <p id="stopped-why"></p>
+  <button type="button" id="retry" class="main">Go back</button>
+</main>
+
+<main id="results" hidden>
+  <div class="heading">
+    <h1 id="name"></h1>
+    <p id="about"></p>
+    <a id="download" download>Download the report</a>
+  </div>
+  <section id="marks" hidden>
+    <h2 id="marks-title"></h2>
+    <p>This is only what the scanner can see, so it isn't your full grade. On five past labs it was between 6 points too kind and 4 too harsh. The rules it can't check need the AI review: type /data-hygiene in Claude Code, inside your lab folder.</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">Category</th><th scope="col">Level</th><th scope="col">Marks lost</th><th scope="col">Rules not checked</th></tr></thead>
+        <tbody id="marks-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <div class="columns">
+    <aside>
+      <h2>Show</h2>
+      <div id="risks" class="filters"></div>
+      <label for="category">Category</label>
+      <select id="category"></select>
+      <label for="find">File or word</label>
+      <input id="find" type="search" autocomplete="off" spellcheck="false">
+    </aside>
+    <section>
+      <p id="shown" role="status"></p>
+      <div id="problems"></div>
+      <section id="limits">
+        <h2>What this didn't check</h2>
+        <p>These are likely problems, not verdicts, and a clean result isn't a pass.</p>
+        <ul id="limit-list"></ul>
+        <div id="accepted" hidden>
+          <h3>Exceptions the project accepts</h3>
+          <ul id="accepted-list"></ul>
+        </div>
+      </section>
+    </section>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# The examples break rules on purpose, and the inbox holds private copies that aren't part of the tool.
+exclude = ["inbox/", "tests/examples.py"]

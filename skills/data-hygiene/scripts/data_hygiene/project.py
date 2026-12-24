@@ -1,0 +1,252 @@
+"""Read a project's files without running or changing anything in it."""
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+
+MAX_TEXT_BYTES = 2_000_000
+GIT_TIMEOUT_SECONDS = 30
+SKIPPED_FOLDERS = {
+    ".git", ".venv", "venv", "env", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
+    ".mypy_cache", ".ipynb_checkpoints", ".idea", ".tox", "dist", "build", "target", "spark-warehouse",
+    "dbt_packages", ".terraform",
+}  # fmt: skip
+SUPPLIED_FOLDERS = ("provided_resources/", "provided/", "supplied/", "starter/")
+DATA_SUFFIXES = {".csv", ".tsv", ".parquet", ".avro", ".orc", ".jsonl", ".ndjson", ".xlsx", ".gz", ".zip"}
+TEXT_SUFFIXES = {
+    ".py", ".sql", ".sh", ".bash", ".md", ".txt", ".log", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
+    ".json", ".ipynb", ".example", ".sample", ".template", ".env", ".dbml", ".dbdiagram", ".properties",
+    ".tf", ".xml", ".html", ".css", ".js", "",
+}  # fmt: skip
+
+
+def strings_in(value: object) -> Iterator[str]:
+    """Every piece of text in a notebook's saved output, as a reader would see it."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list | dict):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(item)
+
+
+@dataclass
+class SourceFile:
+    """One text file, with its lines numbered from 1."""
+
+    path: str
+    text: str
+    cell: int = 0
+    outputs: str = ""
+
+    @cached_property
+    def lines(self) -> list[str]:
+        return self.text.splitlines()
+
+    @cached_property
+    def suffix(self) -> str:
+        return Path(self.path).suffix.lower()
+
+    @cached_property
+    def name(self) -> str:
+        return Path(self.path).name
+
+    @cached_property
+    def folder(self) -> str:
+        parent = str(Path(self.path).parent)
+        return "" if parent == "." else parent
+
+    @cached_property
+    def label(self) -> str:
+        return f"{self.path} (cell {self.cell})" if self.cell else self.path
+
+    @cached_property
+    def is_test(self) -> bool:
+        parts = Path(self.path).parts
+        return "tests" in parts or "test" in parts or self.name.startswith(("test_", "check_"))
+
+    def line_of(self, offset: int) -> int:
+        """Turn a position in the text into a line number."""
+        return self.text.count("\n", 0, offset) + 1
+
+    def line(self, number: int) -> str:
+        return self.lines[number - 1] if 0 < number <= len(self.lines) else ""
+
+
+@dataclass
+class Project:
+    """A read-only view of the project folder."""
+
+    root: Path
+    excluded: tuple[str, ...] = ()
+    supplied: tuple[str, ...] = SUPPLIED_FOLDERS
+    paths: list[str] = field(default_factory=list)
+    files: list[SourceFile] = field(default_factory=list)
+    cells: list[SourceFile] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    git_problems: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root).resolve()
+        self.paths = [path for path in self._list_paths() if not path.startswith(tuple(self.excluded))]
+        for path in self.paths:
+            self._read(path)
+
+    # -- listing -----------------------------------------------------------
+
+    @cached_property
+    def has_git(self) -> bool:
+        """Only treat the folder as a repository when it is the top of one."""
+        top = self.git("rev-parse", "--show-toplevel")
+        if not (self.root / ".git").exists():
+            self.git_problems.clear()  # not a repository, so there was nothing to read
+        return bool(top) and Path(top.strip()).resolve() == self.root
+
+    def git(self, *arguments: str) -> str:
+        """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
+        # A repository's own settings can name programs for git to start, so those settings are turned off.
+        settings = ("core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false")
+        command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
+        environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            result = subprocess.run(
+                command, cwd=self.root, env=environment, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
+                check=False,
+            )  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.git_problems.append(f"git {arguments[0]}: {type(error).__name__}")
+            return ""
+        if result.returncode != 0:
+            self.git_problems.append(f"git {arguments[0]} stopped with an error")
+            return ""
+        return result.stdout.decode("utf-8", "replace")
+
+    def _list_paths(self) -> list[str]:
+        if self.has_git:
+            listed = self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+            found = {path for path in listed if path and (self.root / path).is_file()}
+        else:
+            found = set()
+            for folder, subfolders, names in os.walk(self.root):
+                subfolders[:] = [name for name in subfolders if name not in SKIPPED_FOLDERS]
+                found.update((Path(folder) / name).relative_to(self.root).as_posix() for name in names)
+        return sorted(path for path in found if not SKIPPED_FOLDERS & set(Path(path).parts[:-1]))
+
+    @cached_property
+    def tracked(self) -> set[str]:
+        """Files git has committed or staged. Without git, every file counts."""
+        if not self.has_git:
+            return set(self.paths)
+        return {path for path in self.git("ls-files", "-z").split("\0") if path}
+
+    @cached_property
+    def folders(self) -> set[str]:
+        return {parent.as_posix() for path in self.paths for parent in Path(path).parents} - {"."}
+
+    # -- reading -----------------------------------------------------------
+
+    def _read(self, path: str) -> None:
+        full = self.root / path
+        suffix = full.suffix.lower()
+        is_private = full.name == ".env" or re.fullmatch(r"\.env\.(local|prod|dev|test)", full.name)
+        if suffix in DATA_SUFFIXES or suffix not in TEXT_SUFFIXES or is_private:
+            return
+        # A link could lead outside the project, so it is listed but never followed.
+        if full.is_symlink() or not full.resolve().is_relative_to(self.root):
+            self.unread.append(path)
+            return
+        try:
+            if full.stat().st_size > MAX_TEXT_BYTES:
+                self.unread.append(path)
+                return
+            text = full.read_bytes().decode("utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            self.unread.append(path)
+            return
+        if "\0" in text:
+            return
+        if suffix == ".ipynb":
+            self._read_notebook(path, text)
+        else:
+            self.files.append(SourceFile(path, text))
+
+    def _read_notebook(self, path: str, text: str) -> None:
+        try:
+            cells = json.loads(text)["cells"]
+            for number, cell in enumerate(cells, 1):
+                source = "".join(cell.get("source", []))
+                if cell.get("cell_type") != "code":
+                    # Notes aren't code, but they can still hold a password or an email address.
+                    self.cells.append(SourceFile(path, "", cell=number, outputs=source))
+                    continue
+                # Notebook commands such as %pip or !ls are not Python; blank them but keep line numbers.
+                source = re.sub(r"(?m)^\s*[%!].*$", "", source)
+                outputs = "\n".join(strings_in(cell.get("outputs", [])))
+                self.cells.append(SourceFile(path, source, cell=number, outputs=outputs))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.unread.append(path)
+
+    # -- views used by the checks --------------------------------------------
+
+    def is_supplied(self, path: str) -> bool:
+        """Files handed out with the lab aren't the author's work."""
+        return path.startswith(tuple(self.supplied))
+
+    def _own(self, suffixes: tuple[str, ...]) -> list[SourceFile]:
+        return [file for file in self.files if file.suffix in suffixes and not self.is_supplied(file.path)]
+
+    @cached_property
+    def python(self) -> list[SourceFile]:
+        return self._own((".py",)) + [cell for cell in self.cells if not self.is_supplied(cell.path)]
+
+    @cached_property
+    def sql(self) -> list[SourceFile]:
+        return self._own((".sql",))
+
+    @cached_property
+    def shell(self) -> list[SourceFile]:
+        scripts = self._own((".sh", ".bash"))
+        return scripts + [file for file in self._own(("",)) if file.text.startswith("#!") and "sh" in file.line(1)]
+
+    @cached_property
+    def documents(self) -> list[SourceFile]:
+        """Written documents: Markdown, and text files that aren't saved output or package lists."""
+        saved = ("evidence", "results", "output", "logs", "samples")
+        texts = [
+            file for file in self._own((".txt",))
+            if not file.name.startswith(("requirements", "constraints"))
+            and not set(saved) & set(Path(file.path).parts)
+        ]  # fmt: skip
+        plain = [
+            file for file in self._own(("",)) if not file.name.startswith(".") and re.match(r"\s*#+ \S", file.text)
+        ]
+        return self._own((".md",)) + texts + plain
+
+    @cached_property
+    def packs(self) -> set[str]:
+        """The tools this project uses that have their own rules."""
+        used = set()
+        if any(file.name in ("dbt_project.yml", "dbt_project.yaml") for file in self.files):
+            used.add("dbt")
+        if any(re.search(r"(?m)^\s*(?:from|import)\s+airflow\b", file.text) for file in self.python):
+            used.add("Airflow")
+        return used
+
+    @cached_property
+    def compose(self) -> list[SourceFile]:
+        return [file for file in self._own((".yml", ".yaml")) if "compose" in file.name.lower()]
+
+    @cached_property
+    def dockerfiles(self) -> list[SourceFile]:
+        return [file for file in self.files if "dockerfile" in file.name.lower()]
+
+    @cached_property
+    def readme(self) -> SourceFile | None:
+        return next((file for file in self.files if file.path.lower() in ("readme.md", "readme.txt", "readme")), None)
+
+    def find(self, name: str) -> SourceFile | None:
+        return next((file for file in self.files if file.path == name), None)

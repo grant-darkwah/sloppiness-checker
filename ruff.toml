@@ -1,0 +1,18 @@
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "C4", "PL"]
+# S603/S607: git is run with a fixed argument list, never through a shell.
+# PLR and SIM102: size and nesting limits don't suit a set of small independent checks.
+ignore = ["S603", "S607", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "SIM102"]
+
+[lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S108", "E501"]
+# Search patterns are clearer on one line, and the SQL text here is only ever shown, never run.
+"skills/*/checks/*" = ["E501", "S608"]
+
+# The test helpers set the import path, so they have to come before data_hygiene.
+[lint.isort]
+known-third-party = ["examples", "helpers"]
+known-first-party = ["data_hygiene", "jobs", "server"]

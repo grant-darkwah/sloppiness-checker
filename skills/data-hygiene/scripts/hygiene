@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Start the checker from any folder, with the Python that has its packages.
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+python="$here/../../../.venv/bin/python"
+if [[ ! -x "$python" ]]; then
+  python=python3
+  echo "The checker's own .venv is missing, so some checks may be skipped. See its README to set it up." >&2
+fi
+exec "$python" "$here/hygiene.py" "$@"

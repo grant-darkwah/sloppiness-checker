@@ -1,0 +1,52 @@
+"""Build small throwaway projects and scan them."""
+
+import os
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "skills/data-hygiene/scripts"))
+
+from data_hygiene.scanner import scan  # noqa: E402 - needs the path above
+
+GIT_SETTINGS = {
+    "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+}  # fmt: skip
+
+
+def git(folder, *arguments):
+    subprocess.run(["git", *arguments], cwd=folder, env={**os.environ, **GIT_SETTINGS}, check=True, capture_output=True)
+
+
+def write(folder, files):
+    for name, text in files.items():
+        path = Path(folder) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def commit(folder, message="feat: add the files"):
+    git(folder, "add", "-A", "-f")
+    git(folder, "commit", "-q", "--allow-empty", "-m", message)
+
+
+@contextmanager
+def project(files, commits=()):
+    """Yield a folder with these files. With commits, it is also a git repository."""
+    with tempfile.TemporaryDirectory() as folder:
+        write(folder, files)
+        if commits:
+            git(folder, "init", "-q")
+            for message in commits:
+                commit(folder, message)
+        yield Path(folder)
+
+
+def broken_rules(files, commits=()):
+    with project(files, commits) as folder:
+        return {finding.rule_id for finding in scan(folder).findings}

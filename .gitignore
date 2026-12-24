@@ -1,0 +1,13 @@
+# Real reviews and lab documents stay on this machine
+inbox/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets and editor files
+.env
+.vscode/
+.idea/
+.ruff_cache/

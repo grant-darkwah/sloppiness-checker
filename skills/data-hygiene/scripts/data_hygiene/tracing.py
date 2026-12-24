@@ -1,0 +1,213 @@
+"""Link each requirement in a lab brief to the evidence that it was met."""
+
+import json
+import re
+import zipfile
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from html import unescape
+from pathlib import Path
+
+from .project import Project
+from .quotes import quote_problem
+from .redact import redact
+
+STATUSES = ("met", "partly", "missing", "not_checked")
+MAX_BRIEF_BYTES = 5_000_000
+ASKS = re.compile(
+    r"(?i)\b(?:must|should|need(?:s|ed)? to|required?|deliver(?:able|ables)?|submit|include|provide|create|build|write"
+    r"|implement|design|document|explain|show|prove|test|load|produce|identify|calculate|compare|ensure|do not"
+    r"|don't|never)\b"
+)
+# Words that ask for something even while the brief is only setting the scene.
+FIRM = re.compile(r"(?i)\b(?:must|cannot|can't|never|do not|don't|has to|have to)\b")
+ASKING_SECTION = re.compile(
+    r"(?i)deliverable|requirement|constraint|rubric|criteria|task|objective|submission|what to (?:do|build|submit)"
+    r"|change request|incident|drill|acceptance|your (?:work|job)|to do"
+)
+BACKGROUND_SECTION = re.compile(
+    r"(?i)background|instruction|introduction|overview|problem statement|scenario|context|resource|provided|given"
+    r"|about|welcome"
+)
+TITLE = re.compile(r"[A-Z][\w'&-]*(?: [\w'&-]+){0,4}")
+RUBRIC_HEADER = re.compile(r"(?i)criteri(?:on|a)\s*[\t|]")
+NAMED_FILE = re.compile(
+    r"(?<![\w/.])(?:[\w-]+/)*[\w-]+\.(?:md|sql|py|sh|ya?ml|csv|ipynb|pdf|docx|pptx|txt|html|pbix|json|tf)\b"
+    r"|(?<![\w/.])[a-z][\w-]{2,}/(?=[\s).,;:]|$)"
+)
+BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ x]\])\s+")
+COMMON = {
+    "about", "after", "also", "and", "any", "are", "been", "before", "each", "every", "file",
+    "files", "from", "have", "into", "must", "need", "needs", "not", "only", "project", "should",
+    "that", "the", "their", "then", "this", "through", "use", "used", "using", "when", "which",
+    "will", "with", "within", "work", "your", "you", "create", "write", "include", "provide",
+    "show", "explain", "document", "submit", "deliver",
+}  # fmt: skip
+
+
+@dataclass
+class Requirement:
+    number: int
+    line: int
+    text: str
+    status: str = "not_checked"
+    note: str = ""
+    evidence: list[str] = field(default_factory=list)
+
+
+def read_brief(path: Path) -> str:
+    if path.stat().st_size > MAX_BRIEF_BYTES:
+        raise ValueError(f"{path} is too large to be a brief")
+    if path.suffix.lower() == ".docx":
+        with zipfile.ZipFile(path) as bundle:
+            if bundle.getinfo("word/document.xml").file_size > MAX_BRIEF_BYTES * 4:
+                raise ValueError(f"{path} is too large to be a brief")
+            markup = bundle.read("word/document.xml").decode("utf-8", "replace")
+        markup = re.sub(r"<w:numPr\b", "\x00<w:numPr", markup)
+        paragraphs = re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)
+        texts = [unescape(re.sub(r"<[^>]+>|\x00", "", item)) for item in paragraphs]
+        lines = [f"- {text}" if "\x00" in item else text for item, text in zip(paragraphs, texts, strict=True)]
+        return "\n".join(lines)
+    if path.suffix.lower() not in (".md", ".txt"):
+        raise ValueError("The brief has to be a .md, .txt or .docx file. Save a PDF as text first.")
+    return path.read_text(encoding="utf-8")
+
+
+def section_kind(title: str) -> str:
+    """Whether a section lists the work ("asks"), sets the scene ("background"), or neither ("")."""
+    if ASKING_SECTION.search(title):
+        return "asks"
+    return "background" if BACKGROUND_SECTION.search(title) else ""
+
+
+def sections(brief: str) -> Iterator[tuple[int, str, str]]:
+    """Yield (line number, kind of section, text) for each line that isn't a heading."""
+    kind, depth = "", 0
+    for number, line in enumerate(brief.splitlines(), 1):
+        heading = re.match(r"\s*(#+)\s+(.*)", line)
+        text = BULLET.sub("", line).strip(" *|")
+        if heading:
+            found = section_kind(heading[2])
+            # A plain sub-heading belongs to the section above it.
+            if found or len(heading[1]) <= depth or not depth:
+                kind, depth = found, len(heading[1])
+            continue
+        # Pasted briefs lose their heading marks, so a short line with a well-known title counts as one.
+        if not BULLET.match(line) and TITLE.fullmatch(text) and section_kind(text):
+            kind, depth = section_kind(text), 0
+            continue
+        if text:
+            yield number, kind, text
+        if text.endswith(":") and re.search(r"(?i)success|criteria|deliver|submit|hand in", text):
+            kind = "asks"
+
+
+def requirements_in(brief: str) -> list[Requirement]:
+    """Lines that ask for something. Each has to be read by a person too, since briefs vary."""
+    found: list[Requirement] = []
+    bullets = {number for number, line in enumerate(brief.splitlines(), 1) if BULLET.match(line)}
+    for number, kind, text in sections(brief):
+        if text.endswith(":") and len(text.split()) < 12:
+            continue  # it only introduces the lines below it
+        if RUBRIC_HEADER.match(text):
+            continue
+        if kind == "asks":
+            wanted = len(text.split()) > 1
+        elif kind == "background":
+            wanted = FIRM.search(text) is not None
+        else:
+            wanted = len(text.split()) > 2 and (ASKS.search(text) is not None or number in bullets)
+        if wanted:
+            found.append(Requirement(len(found) + 1, number, re.sub(r"\s*\t\s*", " | ", text)))
+    return found
+
+
+def named_files(brief: str) -> dict[str, int]:
+    """Files and folders the brief names as work to hand in, with the line that names each."""
+    found: dict[str, int] = {}
+    for number, kind, text in sections(brief):
+        if kind == "background":
+            continue
+        for match in NAMED_FILE.finditer(text):
+            found.setdefault(match[0].strip("`"), number)
+    return found
+
+
+def places_for(name: str, project: Project) -> list[str]:
+    """Where the project has this file or folder. Capitals don't matter."""
+    wanted = name.strip("/").lower()
+    known = project.folders if name.endswith("/") else project.paths
+    return [path for path in sorted(known) if path.lower() == wanted or path.lower().endswith("/" + wanted)]
+
+
+def likely_files(requirement: Requirement, project: Project, limit: int = 4) -> list[str]:
+    """Files that share the requirement's less common words. A place to start looking, not proof."""
+    words = {word for word in re.findall(r"[a-z]{4,}", requirement.text.lower()) if word not in COMMON}
+    scores = []
+    for file in project.files:
+        text, name = file.text.lower(), file.path.lower()
+        score = sum((word in text) + 2 * (word in name) for word in words)
+        if score > 1:
+            scores.append((-score, file.path))
+    return [path for _, path in sorted(scores)[:limit]]
+
+
+def blank_trace(brief: str, project: Project) -> str:
+    content = {
+        "version": 1,
+        "how_to_answer": [
+            "Read the brief yourself first. Add any requirement missing here, and delete lines that ask for nothing.",
+            "status: met, partly, missing or not_checked. Every status except not_checked needs a note.",
+            "evidence: for met and partly, a list of {path, line, quote}. The tool checks each quote is in the file.",
+            "places_to_look only shares words with the requirement. It proves nothing.",
+        ],
+        "named_files": [
+            {"name": name, "brief_line": line, "in_project": places_for(name, project)}
+            for name, line in named_files(brief).items()
+        ],
+        "requirements": [
+            {
+                "number": item.number, "brief_line": item.line, "text": item.text,
+                "places_to_look": likely_files(item, project), "status": "not_checked", "note": "", "evidence": [],
+            }
+            for item in requirements_in(brief)
+        ],
+    }  # fmt: skip
+    return json.dumps(content, indent=1, ensure_ascii=False) + "\n"
+
+
+def files_not_found(path: Path, project: Project) -> list[str]:
+    """Files the brief names that still aren't in the project, looked up again rather than trusted."""
+    entries = json.loads(path.read_text(encoding="utf-8")).get("named_files", [])
+    names = [str(entry.get("name", "")) for entry in entries]
+    return [redact(name) for name in names if name and not places_for(name, project)]
+
+
+def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[str]]:
+    """Read a filled-in trace. A claim whose evidence doesn't hold up goes back to 'not checked'."""
+    content = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(content, dict) or content.get("version") != 1 or "requirements" not in content:
+        raise ValueError(f"{path} isn't a file made by the 'trace' command")
+    items, rejected = [], []
+    for number, entry in enumerate(content["requirements"], 1):
+        item = Requirement(number, entry.get("brief_line") or 0, redact(str(entry.get("text", ""))))
+        item.note = redact(str(entry.get("note", ""))).strip()
+        for proof in entry.get("evidence", []):
+            place, line = str(proof.get("path", "")), proof.get("line")
+            line = line if isinstance(line, int) else 0
+            problem = quote_problem(project, place, line, str(proof.get("quote", "")))
+            if problem:
+                rejected.append(redact(f"requirement {number}: {problem}"))
+            else:
+                item.evidence.append(f"{place}:{line}")
+        status = entry.get("status")
+        if status not in STATUSES:
+            rejected.append(f"requirement {number}: '{status}' isn't a valid status")
+        elif status != "not_checked" and not item.note:
+            rejected.append(f"requirement {number}: '{status}' has no note")
+        elif status in ("met", "partly") and not item.evidence:
+            rejected.append(f"requirement {number}: '{status}' has no evidence that holds up")
+        else:
+            item.status = status
+        items.append(item)
+    return items, rejected
