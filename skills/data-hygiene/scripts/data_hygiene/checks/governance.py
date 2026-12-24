@@ -54,9 +54,8 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
     for name in sorted(names):
         if not name.endswith((".example", ".sample", ".template")):
             yield Finding("GOV-01", name, 0, "An .env file was committed at some point in the history", "", "certain")
-    log = project.git(
-        # Without --text, a .gitattributes file in the project could mark its code as binary and hide it from here.
-        "log", "--all", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "-p", "-U0", "--format=commit %h",
+    log = project.git_log_with_text(
+        "--all", "--no-ext-diff", "--no-textconv", "--no-color", "-p", "-U0", "--format=commit %h",
         "--", *(f":(exclude,icase)*{kind}" for kind in [*HISTORY_NOT_SEARCHED, *NOT_TEXT]),
     )  # fmt: skip
     project.left_out.history = [*HISTORY_NOT_SEARCHED, "files that aren't text, such as .zip"]

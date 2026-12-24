@@ -6,9 +6,10 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from examples import FAKE_VALUE
-from helpers import commit, project, run, write
+from helpers import commit, git, project, run, write
 
 HISTORY = ("feat: add the files",)
 SETTINGS = ".data-hygiene.toml"
@@ -200,6 +201,31 @@ class History(Visible):
                 write(folder, {".gitattributes": line})
                 commit(folder)
                 self.assertEqual([f["path"] for f in self.found(folder)], ["a.py"])
+
+    def test_settings_inside_the_git_folder_cannot_hide_it_either(self):
+        with project({"a.py": SECRET, "rules": "* -diff\n"}, HISTORY) as folder, tempfile.TemporaryDirectory() as elsewhere:
+            (folder / "a.py").unlink()
+            commit(folder)
+            write(elsewhere, {"rules": "* -diff\n"})
+            git(folder, "config", "core.attributesFile", str(Path(elsewhere) / "rules"))
+            self.assertEqual([f["path"] for f in self.found(folder)], ["a.py"])
+            git(folder, "config", "--unset", "core.attributesFile")
+            write(folder / ".git", {"info/attributes": "* -diff\n"})
+            self.assertEqual([f["path"] for f in self.found(folder)], ["a.py"])
+
+    def test_an_older_git_still_finds_it(self):
+        with project({"a.py": SECRET}, HISTORY) as folder:
+            (folder / "a.py").unlink()
+            write(folder, {".gitattributes": "* -diff\n"})
+            commit(folder)
+            with mock.patch("data_hygiene.project.EMPTY_ATTRIBUTES_SINCE", (99, 0)):
+                self.assertEqual([f["path"] for f in self.found(folder)], ["a.py"])
+
+    def test_files_that_are_not_text_are_not_searched_as_text(self):
+        with project({"a.py": "total = 1\n", "model.bin": "\0\n" + SECRET}, HISTORY) as folder:
+            (folder / "model.bin").unlink()
+            commit(folder)
+            self.assertEqual(self.found(folder), [])
 
     def test_kinds_of_file_whose_history_is_not_searched_are_named(self):
         with project({"a.py": "total = 1\n"}, HISTORY) as folder:

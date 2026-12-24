@@ -14,6 +14,7 @@ from .secret_lines import hidden_lines, quote, secret_values
 
 MAX_TEXT_BYTES = 2_000_000
 GIT_TIMEOUT_SECONDS = 30
+EMPTY_ATTRIBUTES_SINCE = (2, 41)  # the first git that can take its attributes from somewhere else
 SKIPPED_FOLDERS = {
     ".git", ".venv", "venv", "env", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
     ".mypy_cache", ".ipynb_checkpoints", ".idea", ".tox", "dist", "build", "target", "spark-warehouse",
@@ -168,12 +169,30 @@ class Project:
         """Paths that git lists. A name that isn't valid text is kept exact, so its file can still be opened."""
         return [path for path in self.git("ls-files", "-z", *options, errors="surrogateescape").split("\0") if path]
 
-    def git(self, *arguments: str, errors: str = "replace") -> str:
+    def git_log_with_text(self, *arguments: str) -> str:
+        """The git history with every text file's lines, whatever the project's own attributes say.
+
+        A line in .gitattributes can mark code as binary, which would hide it. So git is given an empty folder to read
+        attributes from. Where that isn't possible, every file is shown as text, which is slow for large binary ones.
+        """
+        version = tuple(int(number) for number in re.findall(r"\d+", self.git("version"))[:2])
+        inside = self.root / self.git("rev-parse", "--git-path", "info/attributes").strip()
+        if version < EMPTY_ATTRIBUTES_SINCE or (inside.is_file() and inside.stat().st_size):
+            return self.git("log", "--text", *arguments)
+        empty = self.git("hash-object", "-t", "tree", os.devnull).strip()
+        return self.git("log", *arguments, attributes=empty)
+
+    def git(self, *arguments: str, errors: str = "replace", attributes: str = "") -> str:
         """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
         # A repository's own settings can name programs for git to start, so those settings are turned off.
-        settings = ("core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false")
+        settings = (
+            "core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false",
+            f"core.attributesFile={os.devnull}",
+        )  # fmt: skip
         command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
         environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+        if attributes:
+            environment["GIT_ATTR_SOURCE"] = attributes
         try:
             result = subprocess.run(
                 command, cwd=self.root, env=environment, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
