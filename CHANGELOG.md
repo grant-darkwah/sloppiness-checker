@@ -6,7 +6,7 @@ Two fresh reviews of 0.4.1 found that passwords could still reach a report. Upgr
 
 - **Lines that might hold a password are no longer quoted.** Before, the tool tried to hide only the password itself, and missed it when the name was on another line, in a table, in a login command or in a link, or when the text had been cut short. Now the report gives the file and line number instead.
 - **Anything that looks like a generated key is hidden wherever it appears,** even with nothing around it to give it away.
-- Known limit: an ordinary word used as a password can still be shown when nothing near it says what it is. In a test of 135 ways to write a password, generated ones never got through, and plain words did in 14 unusual ones.
+- Known limit: an ordinary word used as a password can still be shown when nothing near it says what it is. In a test of 135 ways to write a password, generated ones never got through, and plain words did in 13. Some of those are common, such as `airflow / sunshine` in a README table. The tool was improved using the same 135, so expect it to miss more in new projects.
 - Passwords seen in a project are also hidden in what an AI reviewer writes about it, and in the website's code excerpts. An ordinary word is hidden only in a sentence about a password.
 - `trace` and `train` hide login commands, passwords given in a sentence, and rows of a table with a password column.
 - Fixed: two different findings could look identical once their text was hidden, so a baseline or a false alarm for one also removed the other. **Save your baselines again**, because some findings now have a new identity. If you add a problem that reads exactly like one already in the baseline, the report shows one new finding but may point to the other line.

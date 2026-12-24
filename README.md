@@ -13,7 +13,7 @@ Reports are built to keep passwords out, in two ways:
 - A line that names a password, or looks like a login, isn't quoted. You get its file and line number instead.
 - Anything that looks like a generated key is hidden wherever it appears.
 
-**This isn't a guarantee.** A password that's an ordinary word can still slip through when nothing near it says it's a password, such as `connect_db etl sunshine`. Read a report before you share it, and use generated passwords.
+**This isn't a guarantee.** A password that's an ordinary word can still slip through when nothing near it says it's a password, such as `airflow / sunshine` in a table or `connect_db etl sunshine` in a script. Read a report before you share it, and use generated passwords.
 
 ## Set up
 
