@@ -1,10 +1,25 @@
 # Changelog
 
+## 0.4.2 (24 December 2026)
+
+Two fresh reviews of 0.4.1 found that passwords could still reach a report. Upgrade if you use 0.4.1 or older.
+
+- **Lines that might hold a password are no longer quoted.** Before, the tool tried to hide only the password itself, and missed it when the name was on another line, in a table, in a login command or in a link, or when the text had been cut short. Now the report gives the file and line number instead.
+- **Anything that looks like a generated key is hidden wherever it appears,** even with nothing around it to give it away.
+- Known limit: an ordinary word used as a password can still be shown when nothing near it says what it is. In a test of 135 ways to write a password, generated ones never got through, and plain words did in 13. Some of those are common, such as `airflow / sunshine` in a README table. The tool was improved using the same 135, so expect it to miss more in new projects.
+- Passwords seen in a project are also hidden in what an AI reviewer writes about it, and in the website's code excerpts. An ordinary word is hidden only in a sentence about a password.
+- `trace` and `train` hide login commands, passwords given in a sentence, and rows of a table with a password column.
+- Fixed: two different findings could look identical once their text was hidden, so a baseline or a false alarm for one also removed the other. **Save your baselines again**, because some findings now have a new identity. If you add a problem that reads exactly like one already in the baseline, the report shows one new finding but may point to the other line.
+- Fixed: a very long line could make a scan slow. Files with thousands of secrets take up to twice as long as in 0.4.1.
+- `tools/install.sh` keeps each version in its own folder, and switches only after the new one works.
+- Git can no longer download missing files while a project's history is read.
+- Added automatic checks on GitHub, a record of the original author's permission, and a licence for personal use only.
+
 ## 0.4.1 (24 December 2026)
 
-- **Fixed a leak:** reports could print a password that contained `$`, `(`, `{` or a space, or one written as a default, a Spark option, SQL, XML or a command-line option. Anything given to a password-like name is now hidden, along with bearer tokens, account keys, signed links and whole private keys.
-- Fixed: `train`, `trace` and the message for a check that failed didn't hide secrets at all.
-- A password quoted without its name is hidden too, by looking at the line it came from.
+- **Fixed a leak:** reports could print a password that contained `$`, `(`, `{` or a space, or one written as a default, a Spark option, SQL, XML or a command-line option. Most of these are now hidden, along with bearer tokens, signed links and whole private keys. See 0.4.2 for the rest.
+- Fixed: `train`, the blank `trace` file and the message for a check that failed didn't hide secrets at all.
+- A password quoted without its name is hidden too, when its name is on the same line.
 - The README now says that the full review sends your files to Anthropic. It used to say nothing was sent anywhere.
 - Added `check`, which runs the style check and all the tests at once, and `tools/baseline.py`, which shows what changed in the findings for known projects.
 - Added `tools/install.sh`, which installs a released version separately from the working copy.

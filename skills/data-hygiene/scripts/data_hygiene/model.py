@@ -59,6 +59,7 @@ class Finding:
     confidence: str = "likely"
     risk: str = ""
     also: tuple[str, ...] = ()  # other files with the same problem
+    twin: int = 0  # 1 for the second finding that reads the same in this file, 2 for the third
 
     @property
     def location(self) -> str:
@@ -73,8 +74,8 @@ class Finding:
         """Identify the finding without its line number, so moving code doesn't make it look new."""
         text = re.sub(r"\s+", " ", f"{self.message} {self.evidence} {len(self.also)}")
         text = re.sub(r":\d+", "", text)
-        if self.evidence == "[hidden]":
-            text += f" {self.line}"  # a second secret in the same file must count as new
+        if self.twin:  # hiding a password can make two findings read the same, and the second must count as new
+            text += f" twin {self.twin}"
         return hashlib.sha256(f"{self.rule_id}|{self.path}|{text}".encode()).hexdigest()[:16]
 
     def sort_key(self) -> tuple:

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .project import Project
 from .quotes import quote_problem
-from .redact import redact
+from .redact import HIDDEN, redact
+from .secret_lines import NAMED, TABLE_RULE, redact_brief
 
 STATUSES = ("met", "partly", "missing", "not_checked")
 MAX_BRIEF_BYTES = 5_000_000
@@ -152,7 +153,21 @@ def likely_files(requirement: Requirement, project: Project, limit: int = 4) -> 
     return [path for _, path in sorted(scores)[:limit]]
 
 
+def password_rows(brief: str) -> set[int]:
+    """Rows of any table with a password column, since each could give one."""
+    lines, rows, inside = brief.splitlines(), set(), False
+    for number, line in enumerate(lines, 1):
+        if "|" not in line and "\t" not in line:
+            inside = False
+        elif inside and not TABLE_RULE.fullmatch(line):
+            rows.add(number)
+        elif NAMED.search(line) and not inside:
+            inside = True
+    return rows
+
+
 def blank_trace(brief: str, project: Project) -> str:
+    rows = password_rows(brief)
     content = {
         "version": 1,
         "how_to_answer": [
@@ -167,7 +182,8 @@ def blank_trace(brief: str, project: Project) -> str:
         ],
         "requirements": [
             {
-                "number": item.number, "brief_line": item.line, "text": redact(item.text),
+                "number": item.number, "brief_line": item.line,
+                "text": HIDDEN if item.line in rows else redact_brief(item.text),
                 "places_to_look": likely_files(item, project), "status": "not_checked", "note": "", "evidence": [],
             }
             for item in requirements_in(brief)
@@ -190,8 +206,8 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
         raise ValueError(f"{path} isn't a file made by the 'trace' command")
     items, rejected = [], []
     for number, entry in enumerate(content["requirements"], 1):
-        item = Requirement(number, entry.get("brief_line") or 0, redact(str(entry.get("text", ""))))
-        item.note = redact(str(entry.get("note", ""))).strip()
+        item = Requirement(number, entry.get("brief_line") or 0, redact_brief(str(entry.get("text", ""))))
+        item.note = redact(str(entry.get("note", "")), project.secret_values).strip()
         for proof in entry.get("evidence", []):
             place, line = str(proof.get("path", "")), proof.get("line")
             line = line if isinstance(line, int) else 0

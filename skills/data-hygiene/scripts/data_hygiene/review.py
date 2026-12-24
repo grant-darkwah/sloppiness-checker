@@ -7,7 +7,7 @@ from pathlib import Path
 from .grading import WEIGHTS
 from .model import CONFIDENCES, RISKS, Finding, rules
 from .project import Project
-from .quotes import lines_near, quote_problem, source_of
+from .quotes import quote_problem, source_of
 from .redact import redact
 from .scanner import Result
 
@@ -97,19 +97,19 @@ def load_review(path: Path, project: Project) -> Review:
         else:
             review.rejected.append(f"extra finding: there is no rule called '{rule}'")
     for entry in content.get("scan_findings", []):
-        read_verdict(review, entry)
+        read_verdict(review, project, entry)
     for name, entry in content.get("levels", {}).items():
-        level, reason = entry.get("level"), redact(str(entry.get("reason") or "")).strip()
+        level, reason = entry.get("level"), redact(str(entry.get("reason") or ""), project.secret_values).strip()
         if name in WEIGHTS and type(level) is int and 0 <= level <= 3 and reason:
             review.levels[name] = (level, reason)
         elif level is not None:
             review.rejected.append(f"level for '{name[:60]}': it needs a known name, a level from 0 to 3 and a reason")
-    review.rejected = [redact(problem) for problem in review.rejected]
+    review.rejected = [redact(problem, project.secret_values) for problem in review.rejected]
     return review
 
 
 def read_answer(review: Review, project: Project, rule: str, answer: dict) -> None:
-    status, note = answer.get("status"), redact(str(answer.get("note", ""))).strip()
+    status, note = answer.get("status"), redact(str(answer.get("note", "")), project.secret_values).strip()
     if status not in STATUSES:
         review.not_checked[rule] = "the answer has no valid status"
     elif status == "not_checked":
@@ -130,9 +130,7 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
     """Keep the finding only if its quote is where it says, and return whether it was kept."""
     path, quote = str(entry.get("path") or ""), str(entry.get("quote") or "")
     line = entry.get("line") if isinstance(entry.get("line"), int) else 0
-    file = source_of(project, path) if path in project.paths else None
-    source = lines_near(file, line, quote) if file else ""
-    message = redact(str(entry.get("message") or ""), source).strip()
+    message = redact(str(entry.get("message") or ""), project.secret_values).strip()
     confidence, risk = entry.get("confidence", "likely"), entry.get("risk") or ""
     if path:
         problem = quote_problem(project, path, line, quote)
@@ -149,16 +147,20 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
     if problem:
         review.rejected.append(f"{rule}: {problem}")
         return False
-    evidence = redact(quote, source)[:110] if path else f"looked in: {redact(str(entry['searched']))[:90]}"
+    if path:
+        file = source_of(project, path)
+        evidence = file.quote(quote, 0 if file.cell else line)[:110]
+    else:
+        evidence = f"looked in: {redact(str(entry['searched']), project.secret_values)[:90]}"
     review.findings.append(
         Finding(rule, path or WHOLE_PROJECT, line if path else 0, message, evidence, confidence, risk)
     )
     return True
 
 
-def read_verdict(review: Review, entry: dict) -> None:
+def read_verdict(review: Review, project: Project, entry: dict) -> None:
     verdict, mark = entry.get("verdict"), str(entry.get("id", ""))
-    reason = redact(str(entry.get("reason", ""))).strip()
+    reason = redact(str(entry.get("reason", "")), project.secret_values).strip()
     if verdict == "false_alarm" and reason:
         review.false_alarms[mark] = reason
     elif verdict == "false_alarm":

@@ -8,7 +8,12 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
 - **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. Use the scanner alone if you aren't allowed to share the code.
 
-Reports hide anything given to a password-like name, along with known kinds of key. That can't cover every secret, so read a report before you share it.
+Reports are built to keep passwords out, in two ways:
+
+- A line that names a password, or looks like a login, isn't quoted. You get its file and line number instead.
+- Anything that looks like a generated key is hidden wherever it appears.
+
+**This isn't a guarantee.** A password that's an ordinary word can still slip through when nothing near it says it's a password, such as `airflow / sunshine` in a table or `connect_db etl sunshine` in a script. Read a report before you share it, and use generated passwords.
 
 ## Set up
 
@@ -54,10 +59,10 @@ Results are saved in `~/data-hygiene-reviews/`. When the real review comes back,
 To install the skill, or move it to another version, run this from here with a released version:
 
 ```bash
-tools/install.sh v0.4.1
+tools/install.sh v0.4.2
 ```
 
-It puts a separate copy of that version in `~/.local/share/data-hygiene`, with its own packages, and links Claude Code to it. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
+It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
 `trace` checks your project against the lab brief.
 
@@ -76,4 +81,17 @@ It puts a separate copy of that version in `~/.local/share/data-hygiene`, with i
 
 `check` runs the style check and every test file at the same time, in about 30 seconds.
 
+## Make a change
+
+1. Work on a branch, and add a test that fails before the change and passes after it.
+2. Run `./check`, then `tools/baseline.py` if you have the reviewed projects. It shows what changed in their findings.
+3. Open a pull request. GitHub runs `check` on Python 3.11 and 3.14, and looks for known security problems in the packages the tool uses.
+4. Have a fresh AI reviewer read the change, one that didn't help to write it.
+
+**Open gap:** no person reviews changes yet. An AI review isn't a replacement for one.
+
 `docs/original-tool-review.md` explains what was kept from the tool that inspired this one, `kephas-here/zero-slopiness`.
+
+## Licence
+
+For the owner's personal use only. `PERMISSION.md` says what the original author agreed to. Keep this repository private, and ask the author again before sharing the tool or using it at work.
