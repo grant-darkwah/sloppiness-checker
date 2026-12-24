@@ -1,24 +1,22 @@
-"""Reports for the grade, trace and train commands."""
+"""The lab marks, and the reports of the trace and train commands."""
 
-import json
 from pathlib import Path
 
 from .grading import Category, reasons, totals
-from .model import rules
-from .report import entry_for, limits, safe_code
-from .review import Review
+from .project import LeftOut
+from .report import entry_for, left_out_lines
 from .scanner import Result
 from .tracing import STATUSES, Requirement
+from .wording import one_line, plural, prose, safe_code, without_password
 
 UNTESTED = "This lab type has no real review behind it yet, so treat the points as a rough guess."
 
 
-def grade_json(result: Result, categories: list[Category], review: Review | None, lab: str) -> str:
+def marks_json(categories: list[Category], lab: str) -> dict:
     expected, worst = totals(categories)
-    content = {
-        "project": result.root.name,
+    return {
+        "experimental": True,
         "lab": lab,
-        "reviewed": review is not None,
         "expected_total": round(expected, 2),
         "worst_total": round(worst, 2),
         "categories": [
@@ -29,54 +27,41 @@ def grade_json(result: Result, categories: list[Category], review: Review | None
             }
             for c in categories
         ],
-        "false_alarms": review.false_alarms if review else {},
-        "rejected": review.rejected if review else [],
     }  # fmt: skip
-    return json.dumps(content, indent=2, ensure_ascii=False) + "\n"
 
 
-def grade_markdown(result: Result, categories: list[Category], review: Review | None, lab: str) -> str:
+def marks_markdown(result: Result, categories: list[Category], lab: str) -> str:
+    """The marks a lab could lose, to add to the end of a report."""
     expected, worst = totals(categories)
     out = [
-        f"# Estimated grade: {result.root.name}",
+        "",
+        "## Lab marks (experimental)",
         "",
         f"**Expected: -{expected:.2f} points. Worst case: -{worst:.2f} points.**",
         "",
-        "This is an estimate worked out from past reviews, not the real grade.",
+        "This is an estimate worked out from past reviews, not the real grade. Use the risk levels above to decide"
+        " what to fix.",
     ]
     if lab:
         out += ["", f"Lab: {safe_code(lab)}. {UNTESTED}"]
-    if review is None:
+    if not result.reviewed:
         out += ["", "Only the scanner has run. The AI review hasn't, so the real grade is likely to be worse."]
     elif missing := [c.name for c in categories if not c.reason]:
         out += ["", f"The review gave no overall level for: {'; '.join(missing)}. Those come from the findings alone."]
+    if result.to_confirm:
+        waiting = plural(len(result.to_confirm), "dismissed finding")
+        out += ["", f"The worst case includes {waiting} that nobody has confirmed."]
     out += ["", "| Category | Expected | Worst case | Rules not checked |", "|---|---|---|---|"]
     for c in categories:
         out.append(
             f"| {c.name} | {level_text(c.expected, c.expected_points)} | {level_text(c.worst, c.worst_points)} "
             f"| {len(c.unanswered)} |"
         )
-    out += ["", "## What decided each level"]
+    out += ["", "### What decided each level", ""]
     for c in categories:
-        out += ["", f"### {c.name}", ""]
-        if c.reason:
-            out += [f"Reviewer's reason: {c.reason}", ""]
-        if not c.findings:
-            out.append("Nothing found." if not c.unanswered else "Nothing found, but some rules weren't checked.")
-        for f in reasons(c):
-            out.append(f"- **{f.rule_id}** {safe_code(f.location)} ({f.effective_risk}, {f.confidence}): {f.message}")
-            out.append(f"  Fix: {rules()[f.rule_id].fix}")
-        more = len(c.findings) - len(reasons(c))
-        if more > 0:
-            out.append(f"- and {more} more")
-    if review and review.false_alarms:
-        out += ["", "## Set aside as false alarms", ""]
-        out += [f"- {reason}" for reason in review.false_alarms.values()]
-    if review and review.rejected:
-        out += ["", "## Review answers that didn't hold up", ""]
-        out += [f"- {reason}" for reason in review.rejected]
-    out += ["", "## Not checked", ""]
-    out += [f"- {line}" for line in limits(result)] or ["- Every rule was checked."]
+        places = [f"{f.rule_id} {safe_code(without_password(f.location))}" for f in reasons(c)]
+        judged = f" Reviewer's reason: {prose(c.reason)}" if c.reason else ""
+        out.append(f"- **{c.name}:** {', '.join(places) or 'nothing found'}.{judged}")
     return "\n".join(out) + "\n"
 
 
@@ -84,10 +69,12 @@ def level_text(level: int, points: float) -> str:
     return f"Level {level} (-{points:.2f})" if level else "Nothing found"
 
 
-def trace_markdown(name: str, items: list[Requirement], rejected: list[str], not_found: list[str] | None = None) -> str:
+def trace_markdown(
+    name: str, items: list[Requirement], rejected: list[str], not_found: list[str], left_out: LeftOut
+) -> str:
     words = {"met": "Met", "partly": "Partly met", "missing": "Missing", "not_checked": "Not checked"}
     counts = ", ".join(f"{sum(i.status == s for i in items)} {words[s].lower()}" for s in STATUSES)
-    out = [f"# Brief requirements: {name}", "", f"**{len(items)} requirements:** {counts}."]
+    out = [f"# Brief requirements: {prose(name)}", "", f"**{plural(len(items), 'requirement')}:** {counts}."]
     if not_found:
         out += ["", "## Files the brief names that aren't in the project", ""]
         out += [f"- {safe_code(file)}" for file in not_found]
@@ -98,18 +85,20 @@ def trace_markdown(name: str, items: list[Requirement], rejected: list[str], not
         for item in chosen:
             out.append(f"- {item.number}. {safe_code(item.text)}")
             if item.note:
-                out.append(f"  Note: {item.note}")
+                out.append(f"  Note: {prose(item.note)}")
             if item.evidence:
                 out.append(f"  Evidence: {', '.join(safe_code(place) for place in item.evidence)}")
     if rejected:
-        out += ["", "## Claims that didn't hold up", ""] + [f"- {reason}" for reason in rejected]
+        out += ["", "## Claims that didn't hold up", ""] + [f"- {prose(reason)}" for reason in rejected]
+    if lines := left_out_lines(left_out, show_all=True, name=safe_code):
+        out += ["", "## Files not looked at in full", "", *(f"- {line}" for line in lines)]
     return "\n".join(out) + "\n"
 
 
 def train_markdown(source: Path, outcome: dict) -> str:
     total = len(outcome["same_file_and_category"]) + len(outcome["same_file_other_category"]) + len(outcome["missed"])
     out = [
-        f"# What the real review teaches: {source.stem}",
+        f"# What the real review teaches: {one_line(source.stem)}",
         "",
         f"Real total: -{outcome['real_total']:.2f}. Expected: -{outcome['expected_total']:.2f}. "
         f"Worst case: -{outcome['worst_total']:.2f}.",
@@ -139,6 +128,6 @@ def train_markdown(source: Path, outcome: dict) -> str:
     if off:
         out += ["", "## Levels more than one step out", ""] + [f"- {name}" for name in off]
     if outcome["problems"]:
-        out += ["", "## Problems reading the review", ""] + [f"- {problem}" for problem in outcome["problems"]]
+        out += ["", "## Problems reading the review", ""] + [f"- {prose(problem)}" for problem in outcome["problems"]]
     out += ["", "Nothing has been changed. Each rule, question or level change is yours to approve."]
     return "\n".join(out) + "\n"

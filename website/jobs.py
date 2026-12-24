@@ -48,6 +48,7 @@ class Job:
     branch: str
     categories: list[str]
     supplied: list[str]
+    lab_marks: bool = False
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     state: str = "waiting"
     done: int = 0
@@ -167,6 +168,7 @@ class Runner:
         output, progress = folder / "result.json", folder / "progress"
         command = [sys.executable, str(WORKER), str(copy), "--output", str(output), "--progress", str(progress)]
         command += [f"--only={name}" for name in job.categories] + [f"--supplied={path}" for path in job.supplied]
+        command += ["--lab-marks"] if job.lab_marks else []
 
         def watch() -> None:
             if progress.exists() and len(numbers := progress.read_text(encoding="utf-8").split()) == 2:

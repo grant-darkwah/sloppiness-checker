@@ -7,17 +7,18 @@ import zipfile
 from pathlib import Path
 
 from . import __version__
-from .grade_report import grade_json, grade_markdown, trace_markdown, train_markdown
+from .grade_report import marks_json, marks_markdown, trace_markdown, train_markdown
 from .grading import grade
 from .model import CATEGORIES, RISKS, rules, rules_in
 from .project import SUPPLIED_FOLDERS, Project
 from .redact import redact
-from .report import FORMATS
+from .report import FORMATS, as_markdown, json_content, left_out_lines, risks_in
 from .review import blank_review, combine, load_review
 from .scanner import Result, load_baseline, save_baseline, scan
-from .settings import Settings, SettingsError, load_settings
+from .settings import Settings, SettingsError, load_settings, named_places
 from .tracing import blank_trace, files_not_found, load_trace, read_brief
-from .training import compare, read_review
+from .training import compare, read_review, saved_marks
+from .wording import json_text, one_line, without_password
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,21 +38,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     asking = commands.add_parser("checklist", help="write the questions only a reader can answer, for the AI review")
     add_project_options(asking)
+    asking.add_argument("--lab-marks", action="store_true", help="also ask for the levels that lab marks need")
 
-    grading = commands.add_parser("grade", help="estimate the points each category would lose")
-    add_project_options(grading)
-    grading.add_argument("--review", type=Path, help="the filled-in file from 'checklist'")
-    grading.add_argument("--format", choices=("json", "markdown"), default="markdown")
-    grading.add_argument("--lab", default="", help="a lab type with no past review, so the grade is marked as untested")
+    reporting = commands.add_parser("report", help="put the scan and a filled-in AI review in one report")
+    add_project_options(reporting)
+    reporting.add_argument("--review", type=Path, help="the filled-in file from 'checklist'")
+    reporting.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    reporting.add_argument("--all", action="store_true", help="list every place, not just the first few")
+    reporting.add_argument("--lab-marks", action="store_true", help="also estimate the marks a lab would lose")
+    reporting.add_argument("--lab", default="", help="with --lab-marks: a kind of lab with no past review yet")
 
     tracing = commands.add_parser("trace", help="link each requirement in the brief to its evidence")
     add_project_options(tracing)
     tracing.add_argument("--brief", type=Path, help="the lab brief (.md, .txt or .docx): writes the list to fill in")
     tracing.add_argument("--answers", type=Path, help="the filled-in list: checks it and writes the report")
 
-    training = commands.add_parser("train", help="compare a real review with the grade you had saved")
+    training = commands.add_parser("train", help="compare a real review with the lab marks you had saved")
     training.add_argument("review", type=Path, help="the real review, as a text file")
-    training.add_argument("--grade", type=Path, required=True, help="the grade saved with --format json")
+    training.add_argument("--grade", type=Path, required=True, help="a report saved with --lab-marks --format json")
     training.add_argument("--output", type=Path, help="write the report to this file instead of the screen")
 
     explaining = commands.add_parser("explain", help="show one rule, or list them all")
@@ -93,7 +97,7 @@ def settings_for(options: argparse.Namespace) -> Settings:
         if target and target.resolve().is_relative_to(root.resolve()):
             raise SettingsError(f"{target} is inside the project, which this tool never changes. Choose another place.")
     settings = load_settings(options.settings, root)
-    settings.supplied = (*settings.supplied, *options.supplied)
+    settings.supplied = (*settings.supplied, *named_places(options.supplied, "supplied"))
     return settings
 
 
@@ -111,33 +115,42 @@ def run_scan(options: argparse.Namespace) -> tuple[str, str]:
     result = scan(options.project, settings, baseline, rules_in(options.only) if options.only else None)
     if options.save_baseline:
         count = save_baseline(options.save_baseline, result)
-        print(f"Saved {count} findings to {options.save_baseline}", file=sys.stderr)
+        risks = risks_in([*result.findings, *result.known])
+        print(f"Saved {count} findings to {options.save_baseline}: {risks or 'none'}", file=sys.stderr)
     return FORMATS[options.format](result, show_all=options.all), summary(result)
 
 
 def run_checklist(options: argparse.Namespace) -> tuple[str, str]:
     result = scan(options.project, settings_for(options))
-    return blank_review(result), f"questions to answer, and {len(result.findings)} scan findings to confirm"
+    text = blank_review(result, left_out_lines(result.left_out, show_all=True), lab_marks=options.lab_marks)
+    return text, f"questions to answer, and {len(result.findings)} scan findings to confirm"
 
 
-def run_grade(options: argparse.Namespace) -> tuple[str, str]:
+def run_report(options: argparse.Namespace) -> tuple[str, str]:
+    if options.lab and not options.lab_marks:
+        raise SettingsError("--lab only matters with --lab-marks")
     settings = settings_for(options)
-    result, review = scan(options.project, settings), None
+    result, levels = scan(options.project, settings), None
     if options.review:
-        review = load_review(options.review, open_project(options, settings))
-        result = combine(result, review)
-    categories = grade(result, review.levels if review else None)
-    make = grade_json if options.format == "json" else grade_markdown
-    return make(result, categories, review, options.lab), summary(result)
+        review = load_review(options.review, open_project(options, settings), lab_marks=options.lab_marks)
+        result, levels = combine(result, review), review.levels
+    categories = grade(result, levels) if options.lab_marks else []
+    if options.format == "json":
+        content = json_content(result)
+        if options.lab_marks:
+            content["lab_marks"] = marks_json(categories, options.lab)
+        return json_text(content), summary(result)
+    text = as_markdown(result, show_all=options.all)
+    return text + (marks_markdown(result, categories, options.lab) if options.lab_marks else ""), summary(result)
 
 
 def run_trace(options: argparse.Namespace) -> tuple[str, str]:
     project = open_project(options, settings_for(options))
     if options.answers:
         items, rejected = load_trace(options.answers, project)
-        return trace_markdown(
-            project.root.name, items, rejected, files_not_found(options.answers, project)
-        ), f"{len(items)} requirements"
+        not_found = files_not_found(options.answers, project)
+        text = trace_markdown(without_password(project.root.name), items, rejected, not_found, project.left_out)
+        return text, f"{len(items)} requirements"
     if not options.brief:
         raise SettingsError("Give --brief to make the list, or --answers to check a filled-in one")
     return blank_trace(read_brief(options.brief), project), "requirements to fill in"
@@ -145,14 +158,16 @@ def run_trace(options: argparse.Namespace) -> tuple[str, str]:
 
 def run_train(options: argparse.Namespace) -> tuple[str, str]:
     saved = json.loads(options.grade.read_text(encoding="utf-8"))
-    if not isinstance(saved, dict) or "categories" not in saved:
-        raise SettingsError(f"{options.grade} isn't a grade saved with --format json")
-    outcome = compare(read_review(options.review.read_text(encoding="utf-8")), saved)
+    try:
+        marks = saved_marks(saved)
+    except ValueError as error:
+        raise SettingsError(f"{options.grade} can't be compared: {error}") from error
+    outcome = compare(read_review(options.review.read_text(encoding="utf-8")), marks)
     return train_markdown(options.review, outcome), f"{len(outcome['missed'])} remarks missed"
 
 
 COMMANDS = {
-    "scan": run_scan, "checklist": run_checklist, "grade": run_grade, "trace": run_trace, "train": run_train,
+    "scan": run_scan, "checklist": run_checklist, "report": run_report, "trace": run_trace, "train": run_train,
 }  # fmt: skip
 
 
@@ -170,6 +185,6 @@ def main(arguments: list[str] | None = None) -> int:
         else:
             print(text)
     except (SettingsError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-        print(f"hygiene: {redact(str(error))}", file=sys.stderr)
+        print(f"hygiene: {one_line(redact(str(error)))}", file=sys.stderr)
         return 2
     return 0

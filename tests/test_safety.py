@@ -1,33 +1,23 @@
 """The scanner must never leak a secret, change a project, run its code or hide a failure."""
 
 import hashlib
-import io
 import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from examples import EXAMPLES, FAKE_VALUE
-from helpers import commit, git, project, write
+from helpers import commit, git, project, run, write
 
 from data_hygiene.checks import registry
-from data_hygiene.cli import main
 from data_hygiene.redact import SECRET_PATTERNS, find_secrets, redact
 from data_hygiene.report import FORMATS
 from data_hygiene.scanner import load_baseline, save_baseline, scan
 from data_hygiene.settings import SettingsError, load_settings
 
 HISTORY = ("feat: add the files",)
-
-
-def run(*arguments):
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        code = main([str(item) for item in arguments])
-    return code, out.getvalue(), err.getvalue()
 
 
 def snapshot(folder):
@@ -125,7 +115,7 @@ class ReadOnly(unittest.TestCase):
                 os.symlink(elsewhere, folder / "linked")
                 result = scan(folder)
             self.assertNotIn("GOV-01", {f.rule_id for f in result.findings})
-            self.assertIn("link.py", result.unread)
+            self.assertIn("link.py", result.left_out.unread)
 
     def test_a_report_cannot_be_written_into_the_project(self):
         with project({"a.py": "total = 1\n"}) as folder:
@@ -160,7 +150,7 @@ class HonestResults(unittest.TestCase):
     def test_unreadable_files_are_listed(self):
         with project({"a.py": "total = 1\n"}) as folder:
             (folder / "latin.sql").write_bytes(b"-- caf\xe9\nSELECT 1;\n")
-            self.assertEqual(scan(folder).unread, ["latin.sql"])
+            self.assertEqual(list(scan(folder).left_out.unread), ["latin.sql"])
 
     def test_rules_left_for_the_review_are_listed(self):
         with project({"a.py": "total = 1\n"}) as folder:
@@ -177,7 +167,7 @@ class HonestResults(unittest.TestCase):
         with project({"a.py": "# TODO `x` | \x1b[2J [click](http://evil.example)\n"}) as folder:
             report = FORMATS["markdown"](scan(folder))
         self.assertNotIn("\x1b", report)
-        self.assertIn("`# TODO 'x' /  [2J [click](http://evil.example)`", report)
+        self.assertIn("`# TODO 'x' / [2J [click](http://evil.example)`", report)
 
 
 class Options(unittest.TestCase):

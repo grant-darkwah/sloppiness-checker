@@ -1196,7 +1196,7 @@
  {
   "id": "PERF-01",
   "title": "No `SELECT *` in production queries",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "low",
   "source": "J",
@@ -1206,7 +1206,7 @@
  {
   "id": "PERF-02",
   "title": "Large data isn't pulled into one machine's memory (`collect()`, `toPandas()`)",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "high",
   "source": "STD",
@@ -1216,7 +1216,7 @@
  {
   "id": "PERF-03",
   "title": "Python functions aren't used where Spark has a built-in one",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "STD",
@@ -1226,7 +1226,7 @@
  {
   "id": "PERF-04",
   "title": "Uneven data, needless shuffles and many small files are dealt with",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "STD",
@@ -1237,7 +1237,7 @@
  {
   "id": "PERF-05",
   "title": "Large tables have suitable indexes or partitions, backed by a query plan",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "J",
@@ -1248,7 +1248,7 @@
  {
   "id": "PERF-06",
   "title": "Memory, CPU and running time have limits",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "J",
@@ -1258,7 +1258,7 @@
  {
   "id": "SLOP-01",
   "title": "No empty or stub functions",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "STD",
@@ -1268,7 +1268,7 @@
  {
   "id": "SLOP-02",
   "title": "Comments explain why, not what the line already says",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "low",
   "source": "STD",
@@ -1279,7 +1279,7 @@
  {
   "id": "SLOP-03",
   "title": "Every package and function used really exists",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "both",
   "risk": "high",
   "source": "STD",
@@ -1290,7 +1290,7 @@
  {
   "id": "SLOP-04",
   "title": "No unused scaffolding or generic filler text",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "both",
   "risk": "low",
   "source": "F-scanner",
@@ -1301,7 +1301,7 @@
  {
   "id": "SLOP-05",
   "title": "\"It works\" claims have saved evidence",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "F-R29",
@@ -1312,7 +1312,7 @@
  {
   "id": "GIT-01",
   "title": "Commit messages are specific, short and accurately labelled",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "low",
   "source": "F-R13",
@@ -1672,7 +1672,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"correctness, transforms and analytical rigor\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"correctness, transforms and analytical rigor\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "REL-00",
@@ -1683,7 +1683,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"pipeline reliability and orchestration\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"pipeline reliability and orchestration\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "DQ-00",
@@ -1694,7 +1694,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"data quality and schema contracts\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"data quality and schema contracts\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "GOV-00",
@@ -1705,7 +1705,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"data governance and secrets\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"data governance and secrets\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "STR-00",
@@ -1716,7 +1716,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"structure and script organization\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"structure and script organization\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "REP-00",
@@ -1727,7 +1727,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"reproducibility and dependencies\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"reproducibility and dependencies\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "READ-00",
@@ -1738,7 +1738,7 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"readability, naming and formatting\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"readability, naming and formatting\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  },
  {
   "id": "DOC-00",
@@ -1749,6 +1749,6 @@
   "source": "J",
   "why": "The rules come from past reviews, so a new kind of project can have a problem none of them describe.",
   "fix": "Fix what the note describes, and consider adding a rule for it.",
-  "ask": "Answer this after the others. Read the project once more as a strict instructor marking only \"documentation and completeness\". What would you mark down that no other question or scan finding covers? Compare what the documents claim with what the code does."
+  "ask": "Answer this after the others. Read the project once more as a strict reviewer of only \"documentation and completeness\". What would you flag that no other question or scan finding covers? Compare what the documents claim with what the code does."
  }
 ]

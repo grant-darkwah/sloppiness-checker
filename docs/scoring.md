@@ -2,6 +2,8 @@
 
 Status: approved on 22 December 2026 (Stage 0).
 
+**Lab marks are experimental.** Reports show risk levels, and add marks only with `--lab-marks`. They stay experimental until three unseen labs in a row are within 3 points. Before version 0.5.0 the command was called `grade`, and the results below were measured with it.
+
 ## The points formula
 
 Points lost in a category = level × weight × 4/11 (about 0.364).
@@ -51,11 +53,11 @@ A category with nothing to report is left out and costs nothing.
 | Readability | Cryptic one-liners; a placeholder badge | Duplicate section numbers; wrong file headers | Merge conflict markers |
 | Documentation | A command missing from a table | Old status text; evidence that can't be opened | Missing or cut-off deliverables |
 
-**How `grade` picks a level**
+**How `report --lab-marks` picks a level**
 
 - With an AI review, the reviewer gives each category one overall level, using the three definitions above. That's the expected level.
 - A critical finding always means level 3.
-- Worst case is one level higher than expected wherever a finding points higher.
+- Worst case is one level higher than expected wherever a finding points higher. A dismissed finding that's waiting for a person to confirm it counts there as if it were real, so a critical one means level 3.
 - Without an AI review, the level comes from the findings alone. Critical means level 3, high means level 2, and the rest means level 1. A few rules count for more because real reviews marked them down harder, such as copied files and a README that doesn't match.
 
 Counting findings didn't work with an AI review. A careful reader always finds something serious, so nearly every category came out at level 2.
@@ -68,8 +70,8 @@ Counting findings didn't work with an AI review. A careful reader always finds s
 | Real findings marked `scan` or `both`, in the four matching projects | At least 8 in 10 caught |
 | All real findings in those projects, with the AI review | At least 7 in 10 caught |
 | False alarms across your projects | At most 1 in 5 findings |
-| `grade`, per category | Within one level |
-| `grade`, total | Within 3 points |
+| Lab marks, per category | Within one level |
+| Lab marks, total | Within 3 points |
 
 ### Results for Stage 1, the scanner
 
@@ -114,4 +116,4 @@ There's no real review of a dbt or Airflow lab yet, so nobody knows how well the
 
 `train` will give the first real measurement, when the review of this lab comes back.
 
-**A limit to know about:** I wrote these rules after reading all six reviews, so doing well on them shows the tool fits the past, not that it predicts the future. The first fair test is your next lab: run `grade` before you submit, then compare it with the real review.
+**A limit to know about:** I wrote these rules after reading all six reviews, so doing well on them shows the tool fits the past, not that it predicts the future. The first fair test is your next lab: run `report --lab-marks` before you submit, then compare it with the real review.

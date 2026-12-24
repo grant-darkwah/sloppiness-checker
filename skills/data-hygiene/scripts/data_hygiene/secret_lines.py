@@ -84,6 +84,8 @@ GIVES_VALUE = re.compile(r"(?i)\b(?:value|default|content)\b")
 TABLE_RULE = re.compile(r"[\s|:+-]*-[\s|:+-]*")
 COLUMN_NAMES = re.compile(r"\s*['\"]?\w+['\"]?(?:\s?[,;\t]\s?['\"]?\w+['\"]?)+\s*")
 PARTS = re.compile(r"[^\s'\"`,;()\[\]{}<>=]+")
+# The value in "login -p ...", however short or ordinary it is.
+SHORT_OPTION = re.compile(r"\s['\"]?-[apPwW]['\",\s]{0,4}([^\s'\"`,;()\[\]{}<>=$-][^\s'\"`,;()\[\]{}<>]*)")
 
 
 @lru_cache(maxsize=20_000)
@@ -198,9 +200,15 @@ def lines_beside(lines: list[str], index: int) -> range:
     return range(index, index)
 
 
+def lines_of(text: str) -> list[str]:
+    """The lines as an editor and git count them. Python's splitlines() also splits at a few invisible characters."""
+    lines = text.split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def hidden_lines(text: str) -> frozenset[int]:
     """The numbers of the lines that must not be quoted, counted from 1."""
-    lines = text.splitlines()
+    lines = lines_of(text)
     hidden = {number for number, line in enumerate(lines, 1) if may_hold_secret(line)}
     index = 0
     while index < len(lines):
@@ -222,6 +230,8 @@ def secret_values(lines: list[str], hidden: frozenset[int]) -> SecretValues:
         if len(line) > LONGEST_LINE:
             continue
         given = hide(line)[1] if len(line) <= LONGEST_NAMED_LINE else []
+        if LOGIN.search(line):
+            given = [*given, *SHORT_OPTION.findall(line)]
         for value in (*given, *PARTS.findall(line)):
             named = names_secret(value)
             if len(value) >= 6 and not named and is_unusual(value):
@@ -266,7 +276,7 @@ def touches_hidden(excerpt: str, text: str, hidden: frozenset[int], line: int) -
     wanted = " ".join(excerpt.removesuffix("...").split())
     if not hidden or not wanted:
         return False
-    lines = text.splitlines()
+    lines = lines_of(text)
     first, last = (max(0, line - 6), line + 60) if line else (0, len(lines))
     joined, spans = "", []
     for number, part in enumerate(lines[first:last], first + 1):

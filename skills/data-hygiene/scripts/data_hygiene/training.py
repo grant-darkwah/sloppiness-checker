@@ -91,6 +91,14 @@ def read_review(text: str) -> RealReview:
     return review
 
 
+def saved_marks(content: object) -> dict:
+    """The marks in a saved report. Before 0.5.0 they weren't in a section of their own."""
+    marks = content.get("lab_marks", content) if isinstance(content, dict) else None
+    if not isinstance(marks, dict) or "categories" not in marks:
+        raise ValueError("it has no lab marks. Save it with: report --lab-marks --format json")
+    return marks
+
+
 def compare(review: RealReview, saved: dict) -> dict:
     """Compare a real review with a grade saved as JSON."""
     ours = {entry["name"]: entry for entry in saved["categories"]}

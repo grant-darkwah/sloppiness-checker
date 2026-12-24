@@ -5,9 +5,9 @@ import io
 import re
 from collections.abc import Iterator
 
-from ..model import Finding
-from ..project import Project
-from ..redact import find_secrets
+from ..model import Finding, seal_of
+from ..project import Project, plain_line_ends
+from ..redact import secret_places
 from .registry import by_file, check
 from .sql import PERSONAL
 
@@ -16,6 +16,14 @@ EMAIL = re.compile(
     r"\b[\w.+-]+@(?!example\.|test\.|localhost)[\w-]+\.(?!invalid|example|test|local\b)[a-z]{2,}\b", re.I
 )
 MAX_HISTORY_BYTES = 40_000_000
+HISTORY_NOT_SEARCHED = [".csv", ".ipynb", ".json", ".jsonl", ".lock", ".svg"]  # these would be mostly false alarms
+NOT_TEXT = [
+    ".7z", ".avro", ".bz2", ".class", ".db", ".docx", ".gif", ".gz",
+    ".ico", ".jar", ".jpeg", ".jpg", ".joblib", ".mp4", ".orc", ".parquet", ".pdf", ".pickle", ".pkl", ".png", ".pptx",
+    ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
+]  # fmt: skip
+MAY_BE_SECRET = re.compile(r"(?i)pass|pwd|secret|key|token|://|AKIA|ASIA|gh[pousr]_|github_pat|xox|sk-|AIza")
+UNQUOTED = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
 
@@ -28,13 +36,24 @@ def secrets_in_files(project: Project) -> Iterator[Finding]:
 
 
 def search_files(project: Project) -> Iterator[Finding]:
+    today = project.__dict__["_secrets_today"] = set()  # used to tell an old password from one that's still there
     for file in [*project.files, *project.cells]:
         text = file.text + ("\n" + file.outputs if file.cell else "")
-        for position, kind in find_secrets(text, settings_file=file.path.endswith(SETTINGS)):
-            line = min(text.count("\n", 0, position) + 1, len(file.lines) or 1)
+        for start, end, kind in secret_places(text, settings_file=file.path.endswith(SETTINGS)):
+            today.add((file.path, text[start:end].strip()))
+            line = min(text.count("\n", 0, start) + 1, len(file.lines) or 1)
             # Tests often hold made-up passwords, though a real one there is just as serious.
             confidence, risk = ("possible", "high") if file.is_test else ("likely", "")
-            yield Finding("GOV-01", file.label, line, f"This looks like a real {kind}", "[hidden]", confidence, risk)
+            message = f"This looks like a real {kind}"
+            yield Finding(
+                "GOV-01", file.label, line, message, "[hidden]", confidence, risk, seal=seal_of(whole_lines(text, start, end))
+            )
+
+
+def whole_lines(text: str, start: int, end: int) -> str:
+    """The lines a password is on, from its name to the end of its value."""
+    last = text.find("\n", end)
+    return text[text.rfind("\n", 0, start) + 1 : last if last >= 0 else len(text)].strip()
 
 
 @check("GOV-01")
@@ -42,34 +61,65 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
     """Look at lines that earlier commits added, including ones deleted since."""
     if not project.has_git:
         return
-    names = set(
-        project.git("log", "--all", "--format=", "--name-only", "--diff-filter=A", "--", "*.env", ".env.*").split()
-    )
-    for name in sorted(names):
+    if project.git("rev-parse", "--is-shallow-repository").strip() == "true":
+        project.git_problems.append("this copy has only the newest commits, so older ones weren't searched for passwords")
+    listed = ("log", "--all", "--no-renames", "--diff-filter=A", "--name-only", "--format=", "-z")
+    names = project.git(*listed, "--", "*.env", ":(glob)**/.env.*", errors="surrogateescape").split("\0")
+    for name in sorted({name.strip("\n") for name in names} - {""}):
         if not name.endswith((".example", ".sample", ".template")):
-            yield Finding("GOV-01", name, 0, "An .env file was committed at some point in the history", "", "certain")
-    log = project.git(
-        "log", "--all", "--no-ext-diff", "--no-textconv", "--no-color", "-p", "-U0", "--format=commit %h",
-        "--", ":!*.csv", ":!*.ipynb", ":!*.json", ":!*.lock", ":!*.svg", ":!*.jsonl",
+            message = "An .env file was committed at some point in the history"
+            yield Finding("GOV-01", name, 0, message, "", "certain", seal=versions(project, name))
+    log = project.git_log_with_text(
+        "--all", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--cc", "-p", "-U0",
+        "--format=commit %h", "--", *(f":(exclude,icase)*{kind}" for kind in [*HISTORY_NOT_SEARCHED, *NOT_TEXT]),
     )  # fmt: skip
+    project.left_out.history = [*HISTORY_NOT_SEARCHED, "files that aren't text, such as .zip"]
     if len(log) > MAX_HISTORY_BYTES:
         log = log[:MAX_HISTORY_BYTES]
         project.git_problems.append("the history is very long, so only the newest part was searched for secrets")
-    current = {(finding.path, finding.message) for finding in secrets_in_files(project)}
-    commit = path = ""
-    seen = set()
-    for line in log.splitlines():
+    list(secrets_in_files(project))  # so today's are known
+    older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and what it was
+    for commit, path, text in added_text(log):
+        if MAY_BE_SECRET.search(text):
+            for start, end, kind in secret_places(text, settings_file=path.endswith(SETTINGS)):
+                secret = text[start:end].strip()
+                if (path, secret) not in project.__dict__["_secrets_today"]:
+                    older.setdefault((path, kind), (commit, set()))[1].add(secret)
+    for (path, kind), (commit, secrets) in older.items():
+        more = f", and {len(secrets) - 1} more" if len(secrets) > 1 else ""
+        message = f"This looks like a real {kind} in the git history (commit {commit}){more}"
+        yield Finding("GOV-01", path, 0, message, "[hidden]", "possible", seal=seal_of("\n".join(sorted(secrets))))
+
+
+def versions(project: Project, path: str) -> str:
+    """Changes whenever another version of this file is committed. Its content is never opened."""
+    listed = ("log", "--all", "--full-history", "--no-renames", "--raw", "--no-abbrev", "--format=")
+    return seal_of(project.git(*listed, "--", f":(literal){path}"))
+
+
+def added_text(log: str) -> Iterator[tuple[str, str, str]]:
+    """The (commit, path, text) of each run of added lines. For a merge, only the lines that the merge itself added."""
+    commit, path, marks, added = "", "", 0, []
+    for line in [*log.split("\n"), ""]:
+        if marks and line[:1] in ("+", "-", " ", "\\"):
+            if line.startswith("+" * marks):
+                added.append(line[marks:])
+            continue
+        if added:
+            yield commit, path, plain_line_ends("\n".join(added))
+            added = []
+        marks = len(line) - len(line.lstrip("@")) - 1 if line.startswith("@@") else 0
         if line.startswith("commit "):
             commit = line[7:]
-        elif line.startswith("+++ b/"):
-            path = line[6:]
-        elif line.startswith("+") and re.search(r"(?i)pass|pwd|secret|key|token|://|AKIA|gh[pousr]_|xox|sk-", line):
-            for _, kind in find_secrets(line[1:], settings_file=path.endswith(SETTINGS)):
-                message = f"This looks like a real {kind}"
-                if (path, message) not in current and (path, kind) not in seen:
-                    seen.add((path, kind))
-                    note = f"{message} in the git history (commit {commit})"
-                    yield Finding("GOV-01", path, 0, note, "[hidden]", "possible")
+        elif line.startswith("+++ "):
+            path = named_in_diff(line[4:])
+
+
+def named_in_diff(name: str) -> str:
+    """The path in a line such as '+++ b/load.py'. Git adds a tab after a space, and quotes unusual names."""
+    if name.startswith('"'):
+        name = re.sub(r"\\([0-7]{3}|.)", lambda m: UNQUOTED.get(m[1]) or chr(int(m[1], 8)), name.rstrip("\t")[1:-1])
+    return name.rstrip("\t").removeprefix("b/")
 
 
 @check("GOV-02")
@@ -79,7 +129,8 @@ def env_file_handling(project: Project) -> Iterator[Finding]:
     ]
     if project.has_git:
         for path in tracked:
-            yield Finding("GOV-02", path, 0, "The .env file is committed to git", "", "certain", "critical")
+            seal = versions(project, path)
+            yield Finding("GOV-02", path, 0, "The .env file is committed to git", "", "certain", "critical", seal=seal)
     code = [*project.python, *project.shell, *project.compose]
     uses = next(
         (

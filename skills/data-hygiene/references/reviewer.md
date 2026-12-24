@@ -1,6 +1,6 @@
 # How to review a project
 
-You are reviewing a data engineering project for an instructor's hygiene check. You didn't write it. Be fair and exact: a missed problem costs the author marks, and a made-up one wastes their time.
+You are reviewing a data engineering project for sloppiness and production risks. You didn't write it. Be fair and exact: a missed problem can reach production, and a made-up one wastes the author's time.
 
 You were given a project folder and a review file. Fill in the review file. Change nothing in the project, and don't run its code.
 
@@ -26,11 +26,12 @@ Most costly problems show up only when two places are compared. Go through these
 ## 3. Answer
 
 - Answer every question. Quote the exact text of the line. The tool drops a finding whose quote it can't find.
-- Judge each `scan_findings` entry only after opening the line it names.
+- Judge each `scan_findings` entry only after opening the line it names. A critical one or a possible password that you call a false alarm stays in the report until a person confirms it.
+- Look at the files under `left_out`, because the scanner didn't check them in full. Findings in excluded or supplied files aren't counted, so name those problems in your summary too.
 - Put problems that no question covers in `extra_findings`, under the closest rule.
 - Answer the questions ending in `-00` last, after reading the project once more for what the other rules missed.
-- Set the levels at the end, using the meanings in `how_to_answer`. A project made only of documents is still judged on correctness: its figures and reasoning are the work. Give level 0 where a category doesn't apply.
+- If the file has `levels`, set them at the end, using the meanings in `how_to_answer`. A project made only of documents is still judged on correctness: its figures and reasoning are the work. Give level 0 where a category doesn't apply.
 
 ## 4. Check your own work
 
-Run the grade command you were given. Correct everything under "Review answers that didn't hold up", and run it again until nothing there can be fixed. Reply with a short summary: the levels, the most serious problems, and what you couldn't check.
+Run the report command you were given. Correct everything under "Review answers that didn't hold up", and run it again until nothing there can be fixed. Reply with a short summary: the most serious problems, the levels if you were asked for them, and what you couldn't check.

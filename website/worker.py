@@ -1,7 +1,6 @@
 """Check one downloaded project and save the result for the page. The server runs this as its own process."""
 
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
@@ -13,14 +12,17 @@ from data_hygiene.grading import WEIGHTS, grade  # noqa: E402 - needs the path a
 from data_hygiene.model import CATEGORIES, RISKS, Finding, rules, rules_in  # noqa: E402
 from data_hygiene.project import SUPPLIED_FOLDERS, Project, SourceFile  # noqa: E402
 from data_hygiene.redact import HIDDEN, redact  # noqa: E402
-from data_hygiene.report import HEADINGS, as_markdown, grouped, limits  # noqa: E402
+from data_hygiene.report import HEADINGS, as_markdown, dismissal_line, grouped, limits, not_counted  # noqa: E402
 from data_hygiene.scanner import Result, scan  # noqa: E402
-from data_hygiene.settings import Settings, SettingsError, load_settings  # noqa: E402
+from data_hygiene.settings import SettingsError, load_settings, named_places  # noqa: E402
+from data_hygiene.wording import json_text, plural, without_password  # noqa: E402
 
 LINES_AROUND = 3
 LONGEST_LINE = 240
 MOST_PLACES = 50
 MEMORY_LIMIT = 3 * 1024**3
+
+ONE_BRANCH = "Only one branch was downloaded, so old passwords on other branches weren't searched for"
 
 
 def limit_memory() -> None:
@@ -57,12 +59,12 @@ def files_by_label(project: Project) -> dict[str, SourceFile]:
 
 def place(finding: Finding, files: dict[str, SourceFile]) -> dict:
     return {
-        "path": finding.path,
-        "file": re.sub(r" \(cell \d+\)$", "", finding.path),
+        "path": without_password(finding.path),
+        "file": without_password(re.sub(r" \(cell \d+\)$", "", finding.path)),
         "line": finding.line,
         "message": finding.message,
         "confidence": finding.confidence,
-        "also": list(finding.also[:10]),
+        "also": [without_password(path) for path in finding.also[:10]],
         "code": code_around(finding, files),
         "id": finding.fingerprint,
     }
@@ -77,6 +79,7 @@ def marks_lost(result: Result, chosen: list[str]) -> list[dict]:
             "level": c.expected,
             "points": round(c.expected_points, 2),
             "not_checked": len(c.unanswered),
+            "to_confirm": sum(rules()[item.finding.rule_id].category == c.name for item in result.to_confirm),
         }
         for c in grade(result)
         if c.name in names
@@ -92,16 +95,18 @@ def marks_in_report(marks: list[dict]) -> str:
         f"| {m['category']} | {m['level']} | {'-' if m['points'] else ''}{m['points']:.2f} | {m['not_checked']} |"
         for m in marks
     ]
+    waiting = sum(item["to_confirm"] for item in marks)
+    note = f" It also leaves out {plural(waiting, 'dismissed finding')} that nobody has confirmed." if waiting else ""
     return "\n".join(
         [
-            "", "## Marks lost, from the scanner alone", "",
-            f"About {total:.2f} points. This isn't the full grade: the rules not checked can cost marks too.", "",
+            "", "## Lab marks lost, from the scanner alone (experimental)", "",
+            f"About {total:.2f} points. This isn't the full grade: the rules not checked can cost marks too.{note}", "",
             "| Category | Level (0 to 3) | Points | Rules not checked |", "|---|---|---|---|", *rows, "",
         ]
     )  # fmt: skip
 
 
-def for_page(result: Result, project: Project, settings: Settings, chosen: list[str]) -> dict:
+def for_page(result: Result, project: Project, chosen: list[str], *, lab_marks: bool) -> dict:
     """Everything the page shows, already grouped and in order."""
     files = files_by_label(project)
     problems = []
@@ -115,10 +120,7 @@ def for_page(result: Result, project: Project, settings: Settings, chosen: list[
                     "places": [place(finding, files) for finding in found[:MOST_PLACES]],
                 }
             )  # fmt: skip
-    marks = marks_lost(result, chosen)
-    notes = limits(result)
-    if settings.exclude:
-        notes.append(f"Skipped by the project's own settings file: {', '.join(settings.exclude)}")
+    marks = marks_lost(result, chosen) if lab_marks else []
     return {
         "counts": {risk: result.count(risk) for risk in RISKS},
         "marks": marks,
@@ -126,8 +128,10 @@ def for_page(result: Result, project: Project, settings: Settings, chosen: list[
         "files_read": result.files_read,
         "tools": sorted(result.packs),
         "problems": problems,
-        "accepted": [f"{f.rule_id} {f.location}: {item.reason}" for f, item in result.accepted],
-        "limits": [redact(note) for note in notes],
+        "to_confirm": [dismissal_line(item) for item in result.to_confirm],
+        "dismissed": [dismissal_line(item) for item in result.dismissed if not item.needs_a_person],
+        "not_counted": not_counted(result),
+        "limits": [*limits(result, show_all=True), ONE_BRANCH],
         "commit": project.git("rev-parse", "HEAD").strip(),
         "markdown": as_markdown(result, show_all=True) + marks_in_report(marks),
     }
@@ -140,11 +144,12 @@ def main() -> int:
     parser.add_argument("--progress", type=Path, required=True)
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--supplied", action="append", default=[])
+    parser.add_argument("--lab-marks", action="store_true")
     options = parser.parse_args()
     limit_memory()
     try:
         settings = load_settings(None, options.project)
-        settings.supplied = (*settings.supplied, *options.supplied)
+        settings.supplied = (*settings.supplied, *named_places(options.supplied, "supplied"))
         result = scan(
             options.project,
             settings,
@@ -152,12 +157,12 @@ def main() -> int:
             progress=lambda done, total: options.progress.write_text(f"{done} {total}", encoding="utf-8"),
         )
         project = Project(options.project, excluded=settings.exclude, supplied=(*SUPPLIED_FOLDERS, *settings.supplied))
-        content = for_page(result, project, settings, options.only)
+        content = for_page(result, project, options.only, lab_marks=options.lab_marks)
     except SettingsError as error:
         content = {"error": redact(str(error).replace(str(options.project), "the project"))}
     except MemoryError:
         content = {"error": "This project needs more memory than the checker allows."}
-    options.output.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+    options.output.write_text(json_text(content), encoding="utf-8")
     return 0
 
 

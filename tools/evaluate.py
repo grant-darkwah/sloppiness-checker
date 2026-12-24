@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Measure saved grades against real reviews.
+"""Measure saved lab marks against real reviews.
 
-Usage: python tools/evaluate.py review.md=grade.json [review.md=grade.json ...]
+Usage: python tools/evaluate.py review.md=report.json [review.md=report.json ...]
+
+Each report has to be saved with --lab-marks --format json.
 
 A remark counts as caught when the grade has a finding in the same file and category. "Close" also needs it
 within ten lines. Both are rough: open the misses and read them.
@@ -14,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/data-hygiene/scripts"))
 
 from data_hygiene.grading import WEIGHTS, points  # noqa: E402 - needs the path above
-from data_hygiene.training import compare, read_review  # noqa: E402
+from data_hygiene.training import compare, read_review, saved_marks  # noqa: E402
 
 CLOSE = 10
 
@@ -27,7 +29,7 @@ def main() -> int:
     for pair in sys.argv[1:]:
         source, _, saved_path = pair.partition("=")
         review = read_review(Path(source).read_text(encoding="utf-8"))
-        saved = json.loads(Path(saved_path).read_text(encoding="utf-8"))
+        saved = saved_marks(json.loads(Path(saved_path).read_text(encoding="utf-8")))
         outcome = compare(review, saved)
         findings = {entry["name"]: entry["findings"] for entry in saved["categories"]}
         close = sum(

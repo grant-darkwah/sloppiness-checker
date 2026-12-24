@@ -100,6 +100,13 @@ WRITTEN_VALUE = re.compile(
 STATED_VALUE = re.compile(
     rf"(?:(?<=\bis )|(?<=\bas )|(?<=\b[Uu]se ))(?!(?i:{ORDINARY})(?:\W|$))(?P<value>[^\s\[]+?)(?=[.,;:)]*(?:\s|$))"
 )
+AFTER_NAME = re.compile(
+    rf"(?P<name>{SENSITIVE_NAME}s?['\"]?[ \t]+)(?!\[hidden\]|(?i:{ORDINARY}|bucket|budget|check|constant|count|format"
+    r"|came|comes|contains|changes|appears|belongs|ends|exists|expires?|found|gets|goes|had|holds|lives|looks|made|matches"
+    r"|means|needs|opens|points|protects|reads?|refers|remains|rotates|shown|sits|starts|stays|uses|works|after|if|since"
+    r"|through|until|via|we|who|you|aren|can|couldn|didn|doesn|hasn|isn|might|wasn|won|would|wouldn"
+    r"|id|key|limit|line|placeholder|prompt|sample|size|storage|string|test|tests|text|type|url|used|vault)\b)[^\s.,;:!?]+"
+)
 PLAIN_WORD = re.compile(r"[A-Z]?[a-z'-]+|[A-Z]+")
 SAYS_WHO = re.compile(r"(?i)\b(?:user(?:name)?|login|account|log ?in|sign ?in)\b")
 OTHER_SECRETS = (
@@ -144,20 +151,26 @@ def is_real_value(value: str) -> bool:
 
 def find_secrets(text: str, *, settings_file: bool = False) -> list[tuple[int, str]]:
     """Return (position, kind) for each likely secret. The value itself is never returned."""
+    return sorted({(start, kind) for start, _, kind in secret_places(text, settings_file=settings_file)})
+
+
+def secret_places(text: str, *, settings_file: bool = False) -> list[tuple[int, int, str]]:
+    """Return (start, end, kind) for each likely secret, from its name to the end of its value."""
     found = []
     for kind, pattern in SECRET_PATTERNS.items():
         if not any(marker in text for marker in MARKERS[kind]) or (kind == "password in a URL" and "@" not in text):
             continue
         for match in pattern.finditer(text):
             if "value" not in pattern.groupindex or is_real_value(match["value"]):
-                found.append((match.start(), kind))
-    for position, value in named_values(text, settings_file=settings_file):
+                block = PRIVATE_KEY.match(text, match.start()) if kind == "private key" else None
+                found.append((match.start(), (block or match).end(), kind))
+    for start, end, value in named_values(text, settings_file=settings_file):
         if is_real_value(value):
-            found.append((position, "password or key"))
+            found.append((start, end, "password or key"))
     return sorted(set(found))
 
 
-def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, str]]:
+def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, int, str]]:
     """Values given to a name such as DB_PASSWORD. Only looks near those words, which is quick on huge files."""
     lowered = text.lower()
     if not any(marker in lowered for marker in NAME_MARKERS):
@@ -170,7 +183,7 @@ def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, str]]
         for pattern in patterns:
             match = pattern.search(nearby)
             if match and match.start() <= word.start() - start:
-                yield start + match.start(), match["value"]
+                yield start + match.start(), start + match.end(), match["value"]
 
 
 def looks_generated(token: str) -> bool:
@@ -202,6 +215,18 @@ def redact(text: str, values: SecretValues = NO_VALUES) -> str:
             lambda match: match[0] if PLAIN_WORD.fullmatch(match[0]) and not about_a_login else HIDDEN, text
         )
     return text
+
+
+def redact_note(text: str, values: SecretValues = NO_VALUES) -> str:
+    """For what a person or a reviewer wrote. It says why when a very long line had to be hidden."""
+    if any(len(line) > LONGEST_LINE for line in text.split("\n")):
+        return f"[hidden, because it's over {LONGEST_LINE:,} characters]"
+    return redact(text, values)
+
+
+def redact_reason(text: str, values: SecretValues = NO_VALUES) -> str:
+    """For the reason a finding was dismissed. It's about a password so often that an odd word after that name goes."""
+    return AFTER_NAME.sub(lambda match: match["name"] + HIDDEN, redact_note(text, values))
 
 
 def hide(text: str) -> tuple[str, list[str]]:

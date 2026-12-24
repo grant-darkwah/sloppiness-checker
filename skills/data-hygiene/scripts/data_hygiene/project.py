@@ -3,17 +3,19 @@
 import json
 import os
 import re
+import stat
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
 from .redact import SecretValues
-from .secret_lines import hidden_lines, quote, secret_values
+from .secret_lines import hidden_lines, lines_of, quote, secret_values
 
 MAX_TEXT_BYTES = 2_000_000
 GIT_TIMEOUT_SECONDS = 30
+EMPTY_ATTRIBUTES_SINCE = (2, 41)  # the first git that can take its attributes from somewhere else
 SKIPPED_FOLDERS = {
     ".git", ".venv", "venv", "env", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
     ".mypy_cache", ".ipynb_checkpoints", ".idea", ".tox", "dist", "build", "target", "spark-warehouse",
@@ -28,6 +30,38 @@ TEXT_SUFFIXES = {
 }  # fmt: skip
 
 
+def covering(path: str, places: Iterable[str]) -> str | None:
+    """The first of these files or folders that is this path or holds it."""
+    for place in places:
+        name = place.strip("/")
+        if name and (path == name or path.startswith(name + "/")):
+            return place
+    return None
+
+
+@dataclass
+class LeftOut:
+    """What wasn't checked in full, so that a report can say so."""
+
+    excluded: dict[str, list[str]] = field(default_factory=dict)  # each setting, and the files it covers
+    supplied: dict[str, list[str]] = field(default_factory=dict)
+    unread: dict[str, str] = field(default_factory=dict)  # each file, and why
+    not_opened: list[str] = field(default_factory=list)  # data files, and kinds of file no check reads
+    folders: set[str] = field(default_factory=set)  # skipped because of their name, such as build
+    ignored: list[str] = field(default_factory=list)  # by git, so not part of what it would share
+    unparsed: list[str] = field(default_factory=list)  # places with SQL the parser can't read
+    history: list[str] = field(default_factory=list)  # kinds of file whose git history wasn't searched
+
+    @property
+    def excluded_files(self) -> set[str]:
+        return {path for files in self.excluded.values() for path in files}
+
+    @property
+    def supplied_files(self) -> set[str]:
+        """Without the ones that were excluded too, so no file is counted twice."""
+        return {path for files in self.supplied.values() for path in files} - self.excluded_files
+
+
 def strings_in(value: object) -> Iterator[str]:
     """Every piece of text in a notebook's saved output, as a reader would see it."""
     if isinstance(value, str):
@@ -35,6 +69,11 @@ def strings_in(value: object) -> Iterator[str]:
     elif isinstance(value, list | dict):
         for item in value.values() if isinstance(value, dict) else value:
             yield from strings_in(item)
+
+
+def plain_line_ends(text: str) -> str:
+    """Windows and old Mac line endings as plain ones, so every check counts the same lines."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 @dataclass
@@ -48,7 +87,7 @@ class SourceFile:
 
     @cached_property
     def lines(self) -> list[str]:
-        return self.text.splitlines()
+        return lines_of(self.text)
 
     @cached_property
     def suffix(self) -> str:
@@ -103,14 +142,24 @@ class Project:
     paths: list[str] = field(default_factory=list)
     files: list[SourceFile] = field(default_factory=list)
     cells: list[SourceFile] = field(default_factory=list)
-    unread: list[str] = field(default_factory=list)
+    left_out: LeftOut = field(default_factory=LeftOut)
     git_problems: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
-        self.paths = [path for path in self._list_paths() if not path.startswith(tuple(self.excluded))]
+        listed = self._list_paths()
+        known = sorted({*listed, *self.left_out.unread})
+        for place in self.excluded:
+            self.left_out.excluded[place] = [path for path in known if covering(path, [place])]
+        excluded = self.left_out.excluded_files
+        self.left_out.unread = {path: why for path, why in self.left_out.unread.items() if path not in excluded}
+        self.paths = [path for path in listed if path not in excluded]
         for path in self.paths:
             self._read(path)
+        for place in self.supplied:
+            covered = [path for path in known if covering(path, [place])]
+            if covered or place not in SUPPLIED_FOLDERS:
+                self.left_out.supplied[place] = covered
 
     # -- listing -----------------------------------------------------------
 
@@ -122,12 +171,38 @@ class Project:
             self.git_problems.clear()  # not a repository, so there was nothing to read
         return bool(top) and Path(top.strip()).resolve() == self.root
 
-    def git(self, *arguments: str) -> str:
+    def git_files(self, *options: str) -> list[str]:
+        """Paths that git lists. A name that isn't valid text is kept exact, so its file can still be opened."""
+        return [path for path in self.git("ls-files", "-z", *options, errors="surrogateescape").split("\0") if path]
+
+    def git_log_with_text(self, *arguments: str) -> str:
+        """The git history with every text file's lines, whatever the project's own attributes say.
+
+        A line in .gitattributes can mark code as binary, which would hide it. So git is given an empty folder to read
+        attributes from. Where that isn't possible, every file is shown as text, which is slow for large binary ones.
+        """
+        version = tuple(int(number) for number in re.findall(r"\d+", self.git("version"))[:2])
+        inside = self.root / self.git("rev-parse", "--git-path", "info/attributes").strip()
+        if version < EMPTY_ATTRIBUTES_SINCE or (inside.is_file() and inside.stat().st_size):
+            return self.git("log", "--text", *arguments, errors="surrogateescape")
+        empty = self.git("hash-object", "-t", "tree", os.devnull).strip()
+        return self.git("log", *arguments, errors="surrogateescape", attributes=empty)
+
+    def git(self, *arguments: str, errors: str = "replace", attributes: str = "") -> str:
         """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
         # A repository's own settings can name programs for git to start, so those settings are turned off.
-        settings = ("core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false")
+        settings = (
+            "core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false",
+            "log.showRoot=true",
+            f"core.attributesFile={os.devnull}",
+        )  # fmt: skip
         command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
-        environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+        environment = {
+            **os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+        }  # fmt: skip
+        if attributes:
+            environment["GIT_ATTR_SOURCE"] = attributes
         try:
             result = subprocess.run(
                 command, cwd=self.root, env=environment, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
@@ -139,25 +214,57 @@ class Project:
         if result.returncode != 0:
             self.git_problems.append(f"git {arguments[0]} stopped with an error")
             return ""
-        return result.stdout.decode("utf-8", "replace")
+        return result.stdout.decode("utf-8", errors)
 
     def _list_paths(self) -> list[str]:
         if self.has_git:
-            listed = self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
-            found = {path for path in listed if path and (self.root / path).is_file()}
+            found = {path.rstrip("/") for path in self.git_files("--cached", "--others", "--exclude-standard")}
+            self.left_out.ignored = self.git_files("--others", "--ignored", "--exclude-standard", "--directory")
         else:
             found = set()
-            for folder, subfolders, names in os.walk(self.root):
+            for folder, subfolders, names in os.walk(self.root, onerror=self._cannot_open):
+                inside = Path(folder).relative_to(self.root)
+                self.left_out.folders.update(
+                    (inside / name).as_posix() for name in subfolders if name in SKIPPED_FOLDERS - {".git"}
+                )
                 subfolders[:] = [name for name in subfolders if name not in SKIPPED_FOLDERS]
-                found.update((Path(folder) / name).relative_to(self.root).as_posix() for name in names)
-        return sorted(path for path in found if not SKIPPED_FOLDERS & set(Path(path).parts[:-1]))
+                links = [name for name in subfolders if (Path(folder) / name).is_symlink()]
+                found.update((inside / name).as_posix() for name in [*names, *links])
+        usual = []
+        for path in sorted(found):
+            parts = Path(path).parts
+            if skipped := next((n for n, name in enumerate(parts[:-1], 1) if name in SKIPPED_FOLDERS), 0):
+                self.left_out.folders.add("/".join(parts[:skipped]))
+            elif why := self._not_a_file(self.root / path):
+                self.left_out.unread[path] = why
+            else:
+                usual.append(path)
+        return usual
+
+    def _not_a_file(self, full: Path) -> str:
+        """Why this can't be opened as a file, or nothing when it can."""
+        try:
+            mode = full.stat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if full.is_symlink():
+                return "a link to something that doesn't exist"
+            return "git tracks it, but it's missing from the folder"
+        except OSError:
+            return "it can't be opened"
+        if stat.S_ISDIR(mode):
+            return "a link to a folder, or a repository of its own"
+        return "" if stat.S_ISREG(mode) else "it isn't an ordinary file"
+
+    def _cannot_open(self, error: OSError) -> None:
+        path = Path(error.filename or self.root).relative_to(self.root).as_posix()
+        self.left_out.unread[path] = "the folder can't be opened"
 
     @cached_property
     def tracked(self) -> set[str]:
         """Files git has committed or staged. Without git, every file counts."""
         if not self.has_git:
             return set(self.paths)
-        return {path for path in self.git("ls-files", "-z").split("\0") if path}
+        return set(self.git_files())
 
     @cached_property
     def folders(self) -> set[str]:
@@ -170,20 +277,22 @@ class Project:
         suffix = full.suffix.lower()
         is_private = full.name == ".env" or re.fullmatch(r"\.env\.(local|prod|dev|test)", full.name)
         if suffix in DATA_SUFFIXES or suffix not in TEXT_SUFFIXES or is_private:
+            self.left_out.not_opened.append(path)
             return
         # A link could lead outside the project, so it is listed but never followed.
         if full.is_symlink() or not full.resolve().is_relative_to(self.root):
-            self.unread.append(path)
+            self.left_out.unread[path] = "a link, which is never followed"
             return
         try:
             if full.stat().st_size > MAX_TEXT_BYTES:
-                self.unread.append(path)
+                self.left_out.unread[path] = f"larger than {MAX_TEXT_BYTES // 1_000_000} MB"
                 return
-            text = full.read_bytes().decode("utf-8-sig")
-        except (OSError, UnicodeDecodeError):
-            self.unread.append(path)
+            text = plain_line_ends(full.read_bytes().decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError) as error:
+            self.left_out.unread[path] = "it can't be opened" if isinstance(error, OSError) else "it isn't UTF-8 text"
             return
         if "\0" in text:
+            self.left_out.unread[path] = "it isn't text"
             return
         if suffix == ".ipynb":
             self._read_notebook(path, text)
@@ -194,7 +303,7 @@ class Project:
         try:
             cells = json.loads(text)["cells"]
             for number, cell in enumerate(cells, 1):
-                source = "".join(cell.get("source", []))
+                source = plain_line_ends("".join(cell.get("source", [])))
                 if cell.get("cell_type") != "code":
                     # Notes aren't code, but they can still hold a password or an email address.
                     self.cells.append(SourceFile(path, "", cell=number, outputs=source))
@@ -204,13 +313,13 @@ class Project:
                 outputs = "\n".join(strings_in(cell.get("outputs", [])))
                 self.cells.append(SourceFile(path, source, cell=number, outputs=outputs))
         except (ValueError, KeyError, TypeError, AttributeError):
-            self.unread.append(path)
+            self.left_out.unread[path] = "the notebook is damaged"
 
     @cached_property
     def secret_values(self) -> SecretValues:
         """Every value in the project that could be a password, to hide in what a reviewer writes."""
         known = [file.secret_values for file in [*self.files, *self.cells]]
-        known += [secret_values(cell.outputs.splitlines(), hidden_lines(cell.outputs)) for cell in self.cells]
+        known += [secret_values(lines_of(cell.outputs), hidden_lines(cell.outputs)) for cell in self.cells]
         return SecretValues(
             frozenset().union(*(item.unusual for item in known)), frozenset().union(*(item.ordinary for item in known))
         )
@@ -219,7 +328,7 @@ class Project:
 
     def is_supplied(self, path: str) -> bool:
         """Files handed out with the lab aren't the author's work."""
-        return path.startswith(tuple(self.supplied))
+        return covering(path, self.supplied) is not None
 
     def _own(self, suffixes: tuple[str, ...]) -> list[SourceFile]:
         return [file for file in self.files if file.suffix in suffixes and not self.is_supplied(file.path)]

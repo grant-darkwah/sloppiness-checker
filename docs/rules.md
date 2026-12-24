@@ -166,9 +166,9 @@ Status: in use. `hygiene.py explain RULE` gives the reason and fix for any rule.
 | DOC-11 | Tables, columns, owners and data flow are documented | review | Medium | J |
 | DOC-12 | AI use is described honestly where the brief asks for it | review | Medium | F-ai-log |
 
-## Speed, unfinished code and commits (not scored)
+## Speed, unfinished code and commits
 
-None of your six reviews deducted for these, so they never change `grade`.
+None of your six reviews deducted for these, so they never change the lab marks.
 
 | ID | Rule | Check | Risk | Source |
 |---|---|---|---|---|
