@@ -5,7 +5,7 @@ The idea for this tool, and several of its rules, come from [`kephas-here/zero-s
 - **Given by:** Kephas Tetteh, who made the original tool
 - **Given to:** the owner of this repository
 - **How:** in a Slack message
-- **When:** date not recorded yet
+- **When:** 21 December 2026
 - **Covers:** the owner's own personal use
 - **Doesn't cover:** sharing it with other people, publishing it, or commercial use
 
