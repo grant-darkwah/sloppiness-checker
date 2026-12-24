@@ -1,6 +1,14 @@
 # Data hygiene checker
 
-Checks data engineering projects for sloppiness and production risks, and lists what it finds with the most serious first. It only reads the project: it never edits files or runs the project's code. Nothing about your project is sent anywhere. The website contacts GitHub, only to download the project you name.
+Checks data engineering projects for sloppiness and production risks, and lists what it finds with the most serious first. It only reads the project: it never edits files or runs the project's code.
+
+## What leaves your computer
+
+- **The scanner:** nothing. It runs on this computer and has no network access of its own.
+- **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
+- **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. Use the scanner alone if you aren't allowed to share the code.
+
+Reports hide anything given to a password-like name, along with known kinds of key. That can't cover every secret, so read a report before you share it.
 
 ## Set up
 
@@ -43,14 +51,13 @@ The full review runs the scanner, then has a fresh AI reviewer read the whole pr
 
 Results are saved in `~/data-hygiene-reviews/`. When the real review comes back, ask Claude to compare the two.
 
-To install the skill on a new computer, run this from here:
+To install the skill, or move it to another version, run this from here with a released version:
 
 ```bash
-mkdir -p ~/.claude/skills
-ln -s "$PWD/skills/data-hygiene" ~/.claude/skills/data-hygiene
+tools/install.sh v0.4.1
 ```
 
-It's a link, so changes made here take effect straight away. Don't move or delete this folder, or the skill stops working.
+It puts a separate copy of that version in `~/.local/share/data-hygiene`, with its own packages, and links Claude Code to it. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
 `trace` checks your project against the lab brief.
 
@@ -62,11 +69,11 @@ It's a link, so changes made here take effect straight away. Don't move or delet
 
 ## Run the tests
 
-You also need `requirements-dev.txt` for the style check.
-
 ```bash
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/ruff check skills website tools tests
+.venv/bin/pip install -r requirements-dev.txt
+./check
 ```
+
+`check` runs the style check and every test file at the same time, in about 30 seconds.
 
 `docs/original-tool-review.md` explains what was kept from the tool that inspired this one, `kephas-here/zero-slopiness`.

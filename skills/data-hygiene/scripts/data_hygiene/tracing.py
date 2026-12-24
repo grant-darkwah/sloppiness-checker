@@ -162,12 +162,12 @@ def blank_trace(brief: str, project: Project) -> str:
             "places_to_look only shares words with the requirement. It proves nothing.",
         ],
         "named_files": [
-            {"name": name, "brief_line": line, "in_project": places_for(name, project)}
+            {"name": redact(name), "brief_line": line, "in_project": places_for(name, project)}
             for name, line in named_files(brief).items()
         ],
         "requirements": [
             {
-                "number": item.number, "brief_line": item.line, "text": item.text,
+                "number": item.number, "brief_line": item.line, "text": redact(item.text),
                 "places_to_look": likely_files(item, project), "status": "not_checked", "note": "", "evidence": [],
             }
             for item in requirements_in(brief)
@@ -202,7 +202,7 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
                 item.evidence.append(f"{place}:{line}")
         status = entry.get("status")
         if status not in STATUSES:
-            rejected.append(f"requirement {number}: '{status}' isn't a valid status")
+            rejected.append(redact(f"requirement {number}: '{status}' isn't a valid status"))
         elif status != "not_checked" and not item.note:
             rejected.append(f"requirement {number}: '{status}' has no note")
         elif status in ("met", "partly") and not item.evidence:

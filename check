@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Run the style check and every test file at the same time. Exits with an error if any of them fails.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+python="${PYTHON:-.venv/bin/python}"
+if ! "$python" -c "import ruff, sqlglot, yaml" 2>/dev/null; then
+  echo "Set up first: python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt" >&2
+  exit 2
+fi
+
+results="$(mktemp -d)"
+trap 'rm -rf "$results"' EXIT
+names=() jobs=()
+
+start() {
+  local name=$1
+  shift
+  "$@" >"$results/$name" 2>&1 &
+  names+=("$name") jobs+=("$!")
+}
+
+start style "$python" -m ruff check --no-cache skills website tools tests
+for file in tests/test_*.py; do
+  name="$(basename "$file" .py)"
+  start "$name" "$python" -m unittest discover -s tests -p "$name.py"
+done
+
+failed=0
+for index in "${!jobs[@]}"; do
+  name="${names[$index]}"
+  if wait "${jobs[$index]}"; then
+    echo "passed  $name  $(grep -E '^Ran ' "$results/$name" || true)"
+  else
+    failed=1
+    echo "FAILED  $name"
+    cat "$results/$name"
+  fi
+done
+exit "$failed"

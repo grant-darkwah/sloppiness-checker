@@ -57,11 +57,13 @@ def scan(
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
     unique = {(f.rule_id, f.path, f.line, f.message): f for f in raw}
+    files = {file.label: file for file in [*project.files, *project.cells]}
     for finding in sorted(unique.values(), key=Finding.sort_key):
-        safe = replace(finding, message=redact(finding.message), evidence=redact(finding.evidence))
+        source = files[finding.path].line(finding.line) if finding.path in files else ""
+        safe = replace(finding, message=redact(finding.message, source), evidence=redact(finding.evidence, source))
         exemption = next((item for item in settings.exemptions if item.covers(safe)), None)
         if exemption:
-            result.accepted.append((safe, exemption))
+            result.accepted.append((safe, replace(exemption, reason=redact(exemption.reason))))
         elif baseline and safe.fingerprint in baseline:
             result.known.append(safe)
         else:

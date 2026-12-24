@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 (24 December 2026)
+
+- **Fixed a leak:** reports could print a password that contained `$`, `(`, `{` or a space, or one written as a default, a Spark option, SQL, XML or a command-line option. Anything given to a password-like name is now hidden, along with bearer tokens, account keys, signed links and whole private keys.
+- Fixed: `train`, `trace` and the message for a check that failed didn't hide secrets at all.
+- A password quoted without its name is hidden too, by looking at the line it came from.
+- The README now says that the full review sends your files to Anthropic. It used to say nothing was sent anywhere.
+- Added `check`, which runs the style check and all the tests at once, and `tools/baseline.py`, which shows what changed in the findings for known projects.
+- Added `tools/install.sh`, which installs a released version separately from the working copy.
+
 ## 0.4.0 (22 December 2026)
 
 - Added a website that runs on your own computer: paste a public GitHub link, choose what to check, and read the problems with suggested fixes.

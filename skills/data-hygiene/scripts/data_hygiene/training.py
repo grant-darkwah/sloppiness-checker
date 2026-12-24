@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 from .grading import WEIGHTS, points
+from .redact import redact
 
 LEVEL = re.compile(r"(?i)^\W*Sloppiness Level\s+(\d)")
 POINTS = re.compile(r"^\W*[−–-]?\s*(\d+(?:\.\d+)?)\s*pts?\b", re.I)
@@ -60,7 +61,8 @@ def read_review(text: str) -> RealReview:
             if category:
                 review.levels[category] = int(level[1])
             else:
-                review.problems.append(f"line {number}: '{before[:60]}' isn't one of the eight known categories")
+                heading = redact(before)[:60]
+                review.problems.append(f"line {number}: '{heading}' isn't one of the eight known categories")
             continue
         amount = POINTS.match(line)
         if amount and re.match(r"(?i)\W*sloppiness penalty", before):
@@ -69,7 +71,7 @@ def read_review(text: str) -> RealReview:
             review.points[category] = float(amount[1])
         elif category and (remark := REFERENCE.match(line)):
             review.remarks.append(
-                Remark(category, remark["path"].strip("`*- "), int(remark["line"] or 0), remark["text"])
+                Remark(category, remark["path"].strip("`*- "), int(remark["line"] or 0), redact(remark["text"]))
             )
     if not review.levels:
         review.problems.append("no 'Sloppiness Level' lines were found, so this may be a new format")

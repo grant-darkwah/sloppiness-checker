@@ -11,6 +11,7 @@ from .grade_report import grade_json, grade_markdown, trace_markdown, train_mark
 from .grading import grade
 from .model import CATEGORIES, RISKS, rules, rules_in
 from .project import SUPPLIED_FOLDERS, Project
+from .redact import redact
 from .report import FORMATS
 from .review import blank_review, combine, load_review
 from .scanner import Result, load_baseline, save_baseline, scan
@@ -169,6 +170,6 @@ def main(arguments: list[str] | None = None) -> int:
         else:
             print(text)
     except (SettingsError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-        print(f"hygiene: {error}", file=sys.stderr)
+        print(f"hygiene: {redact(str(error))}", file=sys.stderr)
         return 2
     return 0

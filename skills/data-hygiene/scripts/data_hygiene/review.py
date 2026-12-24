@@ -7,7 +7,7 @@ from pathlib import Path
 from .grading import WEIGHTS
 from .model import CONFIDENCES, RISKS, Finding, rules
 from .project import Project
-from .quotes import quote_problem
+from .quotes import lines_near, quote_problem, source_of
 from .redact import redact
 from .scanner import Result
 
@@ -104,6 +104,7 @@ def load_review(path: Path, project: Project) -> Review:
             review.levels[name] = (level, reason)
         elif level is not None:
             review.rejected.append(f"level for '{name[:60]}': it needs a known name, a level from 0 to 3 and a reason")
+    review.rejected = [redact(problem) for problem in review.rejected]
     return review
 
 
@@ -129,7 +130,9 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
     """Keep the finding only if its quote is where it says, and return whether it was kept."""
     path, quote = str(entry.get("path") or ""), str(entry.get("quote") or "")
     line = entry.get("line") if isinstance(entry.get("line"), int) else 0
-    message = redact(str(entry.get("message") or "")).strip()
+    file = source_of(project, path) if path in project.paths else None
+    source = lines_near(file, line, quote) if file else ""
+    message = redact(str(entry.get("message") or ""), source).strip()
     confidence, risk = entry.get("confidence", "likely"), entry.get("risk") or ""
     if path:
         problem = quote_problem(project, path, line, quote)
@@ -144,9 +147,9 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
     if not problem and project.is_supplied(path):
         problem = "the file was supplied with the lab, so it isn't the author's work"
     if problem:
-        review.rejected.append(redact(f"{rule}: {problem}"))
+        review.rejected.append(f"{rule}: {problem}")
         return False
-    evidence = redact(quote)[:110] if path else f"looked in: {redact(str(entry['searched']))[:90]}"
+    evidence = redact(quote, source)[:110] if path else f"looked in: {redact(str(entry['searched']))[:90]}"
     review.findings.append(
         Finding(rule, path or WHOLE_PROJECT, line if path else 0, message, evidence, confidence, risk)
     )

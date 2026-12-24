@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 from ..model import Finding
 from ..project import Project
+from ..redact import redact
 
 Check = Callable[[Project], Iterable[Finding]]
 CHECKS: list[tuple[tuple[str, ...], Check]] = []
@@ -39,7 +40,8 @@ def run_checks(
         try:
             findings.extend(f for f in function(project) if chosen is None or f.rule_id in chosen)
         except Exception as error:  # noqa: BLE001 - reported to the user as "not checked"
-            reason = f"{type(error).__name__} in {function.__name__}: {error}"
+            # The error can quote the line it stopped on, and that line can hold a password.
+            reason = redact(f"{type(error).__name__} in {function.__name__}: {error}")
             failed.update(dict.fromkeys(rule_ids, reason))
     return findings, failed
 
