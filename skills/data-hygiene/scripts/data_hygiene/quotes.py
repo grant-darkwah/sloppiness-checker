@@ -2,7 +2,7 @@
 
 import re
 
-from .project import Project, SourceFile
+from .project import Project, SourceFile, covering
 
 NEARBY_LINES = 5
 SHORTEST_QUOTE = 4
@@ -22,6 +22,8 @@ def source_of(project: Project, path: str) -> SourceFile | None:
 
 def quote_problem(project: Project, path: str, line: int, quote: str) -> str:
     """Say what's wrong with a quoted reference, or return nothing when it holds up."""
+    if place := covering(path, project.excluded):
+        return f"'{path}' is left out by the exclude setting '{place}'"
     if path not in project.paths:
         return f"there is no file called '{path}'"
     file = source_of(project, path)

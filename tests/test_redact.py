@@ -228,7 +228,7 @@ class Reports(unittest.TestCase):
             answers.write_text(json.dumps(content), encoding="utf-8")
             for form in ("json", "markdown"):
                 with self.subTest(form=form):
-                    code, shown = run("grade", folder, "--review", answers, "--format", form)
+                    code, shown = run("report", folder, "--lab-marks", "--review", answers, "--format", form)
                     self.assertEqual(code, 0)
                     self.assertNotIn(FAKE_VALUE, shown)
 
@@ -239,7 +239,7 @@ class Reports(unittest.TestCase):
             real.write_text(
                 f"Data governance and secrets\nSloppiness Level 1\n-1.09 pts\nb.py:3 — password = '{FAKE_VALUE}' is in the code\n", encoding="utf-8"
             )
-            run("grade", folder, "--format", "json", "--output", grade)
+            run("report", folder, "--lab-marks", "--format", "json", "--output", grade)
             for arguments in (("trace", folder, "--brief", brief), ("train", real, "--grade", grade)):
                 with self.subTest(command=arguments[0]):
                     code, shown = run(*arguments)

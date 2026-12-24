@@ -9,13 +9,28 @@ from pathlib import Path
 from . import sqltext, yamltext
 from .checks import covered_rules, run_checks
 from .model import RISKS, Finding, rules
-from .project import SUPPLIED_FOLDERS, Project, SourceFile
+from .project import SUPPLIED_FOLDERS, LeftOut, Project, SourceFile
 from .redact import NO_VALUES, redact
 from .secret_lines import quote
-from .settings import Exemption, Settings
+from .settings import Settings
 
 NEEDS_SQL_PARSER = ("COR-07", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04")
 NEEDS_YAML_READER = tuple(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11))
+
+
+@dataclass(frozen=True)
+class Dismissal:
+    """A finding somebody set aside, and why."""
+
+    finding: Finding
+    reason: str
+    by: str
+    confirmed_by: str = ""
+
+    @property
+    def needs_a_person(self) -> bool:
+        """A critical finding isn't settled by a settings file or an AI. Somebody has to look."""
+        return self.finding.effective_risk == "critical" and not self.confirmed_by
 
 
 @dataclass
@@ -24,14 +39,16 @@ class Result:
 
     root: Path
     findings: list[Finding] = field(default_factory=list)
-    accepted: list[tuple[Finding, Exemption]] = field(default_factory=list)
+    dismissed: list[Dismissal] = field(default_factory=list)
     known: list[Finding] = field(default_factory=list)
     not_checked: dict[str, str] = field(default_factory=dict)
-    unread: list[str] = field(default_factory=list)
+    left_out: LeftOut = field(default_factory=LeftOut)
     git_problems: list[str] = field(default_factory=list)
     files_read: int = 0
     packs: set[str] = field(default_factory=set)
     not_chosen: int = 0
+    reviewed: bool = False
+    rejected: list[str] = field(default_factory=list)  # review answers that didn't hold up
 
     def count(self, risk: str) -> int:
         return sum(finding.effective_risk == risk for finding in self.findings)
@@ -39,6 +56,15 @@ class Result:
     @property
     def summary(self) -> str:
         return ", ".join(f"{self.count(risk)} {risk}" for risk in RISKS)
+
+    @property
+    def to_confirm(self) -> list[Dismissal]:
+        return [item for item in self.dismissed if item.needs_a_person]
+
+
+def by_risk(findings: list[Finding]) -> dict[str, int]:
+    counts = Counter(finding.effective_risk for finding in findings)
+    return {risk: counts[risk] for risk in RISKS}
 
 
 def scan(
@@ -53,7 +79,7 @@ def scan(
     project = Project(root, excluded=settings.exclude, supplied=(*SUPPLIED_FOLDERS, *settings.supplied))
     raw, failed = run_checks(project, chosen, progress)
     result = Result(
-        project.root, unread=project.unread, files_read=len(project.files) + len({c.path for c in project.cells})
+        project.root, left_out=project.left_out, files_read=len(project.files) + len({c.path for c in project.cells})
     )
     # A whole-file copy already covers every query step repeated inside it.
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
@@ -66,7 +92,9 @@ def scan(
         safe = replace(safe, twin=seen[safe.fingerprint] - 1)
         exemption = next((item for item in settings.exemptions if item.covers(safe)), None)
         if exemption:
-            result.accepted.append((safe, replace(exemption, reason=redact(exemption.reason))))
+            reason = redact(exemption.reason, project.secret_values)
+            person = redact(exemption.confirmed_by, project.secret_values)
+            result.dismissed.append(Dismissal(safe, reason, "the settings file", person))
         elif baseline and safe.fingerprint in baseline:
             result.known.append(safe)
         else:

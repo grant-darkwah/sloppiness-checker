@@ -35,6 +35,11 @@
       <textarea id="supplied" rows="4" spellcheck="false" placeholder="docker-compose.yml&#10;resources/"></textarea>
     </details>
 
+    <div class="field option">
+      <input id="lab-marks" type="checkbox">
+      <label for="lab-marks">Also estimate lab marks (experimental)</label>
+    </div>
+
     <p id="form-error" class="error" role="alert"></p>
     <button id="go" class="main">Check project</button>
     <p class="small">The project is copied to this computer, read, then deleted. Its code is never run and nothing is changed on GitHub.</p>
@@ -60,6 +65,11 @@
     <p id="about"></p>
     <a id="download" download>Download the report</a>
   </div>
+  <section id="to-confirm" hidden>
+    <h2>Needs a person to confirm</h2>
+    <p>These critical problems were dismissed by the project's own settings file. Check each one, because nobody has confirmed they're safe to ignore.</p>
+    <ul id="to-confirm-list"></ul>
+  </section>
   <section id="marks" hidden>
     <h2 id="marks-title"></h2>
     <p>This is only what the scanner can see, so it isn't your full grade. On five past labs it was between 6 points too kind and 4 too harsh. The rules it can't check need the AI review: type /data-hygiene in Claude Code, inside your lab folder.</p>
@@ -86,9 +96,9 @@
         <h2>What this didn't check</h2>
         <p>These are likely problems, not verdicts, and a clean result isn't a pass.</p>
         <ul id="limit-list"></ul>
-        <div id="accepted" hidden>
-          <h3>Exceptions the project accepts</h3>
-          <ul id="accepted-list"></ul>
+        <div id="dismissed" hidden>
+          <h3>Dismissed by the project's settings file</h3>
+          <ul id="dismissed-list"></ul>
         </div>
       </section>
     </section>

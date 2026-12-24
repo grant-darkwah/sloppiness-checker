@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (24 December 2026)
+
+A report now says everything it leaves out, near the top.
+
+- **Files:** every report lists what was excluded, supplied or not readable, with the reason. It also names skipped folders such as `build`, and kinds of file no check reads.
+- **Settings that hide too much are refused.** An empty `exclude`, `"."`, or `exclude = "archive/"` without brackets used to hide most of a project without a word. A path now covers only the file or folder it names: `src` no longer hides `src_old.py`.
+- **Dismissed findings** show their rule, file, line and reason, and who dismissed them. Before, a false alarm from the AI review showed only the reason.
+- **A dismissed critical finding stays in the report** under "Needs a person to confirm". A person confirms one finding at a time, by its id.
+- **Baselines** say how many hidden findings are critical.
+- **Every critical place is listed,** not only the first five.
+- **A second problem in a file is no longer dropped** when the AI review reports the same rule there as the scanner. Neither is one it calls more serious.
+- **Text from a project can't add lines to a report.** The reason for an exception, or a file name, could contain a fake heading.
+- **Risk levels are the default, and lab marks are optional and experimental.** `grade` is now `report`, and marks need `--lab-marks`. `train` still reads grades saved by older versions. The website has a box to tick for marks.
+- **Passwords given with a short option,** such as `docker login -p`, are now also hidden in what a reviewer or a settings file says about them.
+
+If your settings file is refused after upgrading, the message says what to change.
+
 ## 0.4.2 (24 December 2026)
 
 Two fresh reviews of 0.4.1 found that passwords could still reach a report. Upgrade if you use 0.4.1 or older.

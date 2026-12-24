@@ -36,7 +36,7 @@ Your browser opens http://localhost:8765. Paste a public GitHub link, choose wha
 - It can't read private projects. Check those from the command line, as below.
 - It checks what's on GitHub, so push your latest work first.
 - The downloaded copy is deleted after each check. Results are forgotten when you stop the website, so download any report you want to keep.
-- It runs the scanner only. `grade` and the AI review still happen in Claude.
+- It runs the scanner only. The AI review happens in Claude Code.
 
 ## Check a project from the command line
 
@@ -52,9 +52,11 @@ Use `--supplied` for anything the lab gave you, so it isn't judged as your work.
 
 Open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
 
-The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the likely marks, the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
+The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
 
-Results are saved in `~/data-hygiene-reviews/`. When the real review comes back, ask Claude to compare the two.
+Results are saved in `~/data-hygiene-reviews/`.
+
+**Lab marks are optional and experimental.** Ask "how many marks would I lose?" and the report adds an estimate. When the real review comes back, ask Claude to compare the two.
 
 To install the skill, or move it to another version, run this from here with a released version:
 
@@ -65,6 +67,17 @@ tools/install.sh v0.4.2
 It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
 `trace` checks your project against the lab brief.
+
+## What a report tells you it left out
+
+A project's own settings can leave files out or dismiss findings, so every report says so near the top, and gives the details below:
+
+- **Files:** excluded, supplied by the lab, or not readable, each with the reason. A setting that would cover the whole project is refused.
+- **Dismissed findings:** the rule, file, line and reason, and whether the settings file or the AI review dismissed it.
+- **Dismissed critical findings:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name.
+- **Findings hidden by a baseline:** how many, and how many of them are critical.
+
+`skills/data-hygiene/SKILL.md` shows the settings.
 
 ## What it covers
 

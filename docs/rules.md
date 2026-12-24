@@ -168,7 +168,7 @@ Status: in use. `hygiene.py explain RULE` gives the reason and fix for any rule.
 
 ## Speed, unfinished code and commits (not scored)
 
-None of your six reviews deducted for these, so they never change `grade`.
+None of your six reviews deducted for these, so they never change the lab marks.
 
 | ID | Rule | Check | Risk | Source |
 |---|---|---|---|---|

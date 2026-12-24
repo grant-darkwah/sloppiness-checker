@@ -128,7 +128,7 @@ class Pipelines(unittest.TestCase):
         with project(GOOD) as folder:
             result = scan(folder)
         self.assertEqual([f"{f.rule_id} {f.message}" for f in result.findings if f.effective_risk != "low"], [])
-        self.assertEqual((result.unread, result.packs), ([], {"dbt", "Airflow"}))
+        self.assertEqual((result.left_out.unread, result.packs), ({}, {"dbt", "Airflow"}))
 
     def test_other_projects_are_not_told_about_dbt(self):
         with project({"a.py": "total = 1\n"}) as folder:
@@ -158,7 +158,7 @@ class Pipelines(unittest.TestCase):
     def test_yaml_that_could_expand_without_limit_is_refused(self):
         bomb = "a: &a [x, x]\nb: &b [*a, *a]\nmodels: [*b, *b]\n"
         with project({**GOOD, "dbt/models/marts/marts.yml": bomb}) as folder:
-            self.assertIn("dbt/models/marts/marts.yml", scan(folder).unread)
+            self.assertIn("dbt/models/marts/marts.yml", scan(folder).left_out.unread)
 
     def test_odd_yaml_does_not_break_a_check(self):
         for text in ("", "- a\n", "models: text\n", "models: [1, {name: }]\nsources: {a: b}\n", "models:\n  - name: x\n    columns: 3\n    tests: 4\n"):

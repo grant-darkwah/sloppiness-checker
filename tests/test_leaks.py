@@ -15,6 +15,7 @@ from helpers import ROOT, project, scan
 from data_hygiene.cli import main
 from data_hygiene.report import FORMATS
 from data_hygiene.scanner import load_baseline, save_baseline
+from data_hygiene.settings import load_settings
 
 # Each made-up password is different, so a leak names its line. One kind looks generated, the other is a plain word.
 MARK = re.compile(r"Zq\d{3}xK|zq[a-z]{2}kx")
@@ -165,6 +166,19 @@ class Leaks(unittest.TestCase):
         self.assertIn('"code"', shown)
         self.assert_no_password(shown, "website")
 
+    def test_dismissed_findings_and_their_reasons_show_none(self):
+        files = risky_project()
+        value = next(match[0] for text in files.values() for match in MARK.finditer(text))
+        files[".data-hygiene.toml"] = "".join(
+            f'[[exceptions]]\nrule = "{rule}"\npath = "*"\nreason = "The password {value} is only for tests"\n' for rule in ("GOV-01", "REL-14", "READ-05")
+        )
+        with project(files) as folder:
+            result = scan(folder, load_settings(None, folder))
+        self.assertGreater(len(result.dismissed), 5)
+        for name, make in FORMATS.items():
+            with self.subTest(report=name):
+                self.assert_no_password(make(result, show_all=True), name)
+
     def test_a_review_that_quotes_them_shows_none(self):
         for plain in (True, False):
             with self.subTest(plain=plain):
@@ -173,7 +187,7 @@ class Leaks(unittest.TestCase):
     def check_a_review(self, files, plain):
         with project(files) as folder, tempfile.TemporaryDirectory() as elsewhere:
             answers = Path(elsewhere) / "review.json"
-            run("checklist", folder, "--output", answers)
+            run("checklist", folder, "--lab-marks", "--output", answers)
             self.assert_no_password(answers.read_text(encoding="utf-8"), "checklist")
             content = json.loads(answers.read_text(encoding="utf-8"))
             for path, text in files.items():
@@ -185,7 +199,7 @@ class Leaks(unittest.TestCase):
             content["levels"][name] = {"level": 2, "reason": "The warehouse password Zq203xK is committed"}
             answers.write_text(json.dumps(content), encoding="utf-8")
             for form in ("json", "markdown"):
-                code, shown = run("grade", folder, "--review", answers, "--format", form)
+                code, shown = run("report", folder, "--lab-marks", "--review", answers, "--format", form)
                 self.assertEqual(code, 0)
                 self.assertIn("[hidden]", shown)
                 self.assert_no_password(shown, form)

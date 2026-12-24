@@ -85,6 +85,7 @@ $("form").addEventListener("submit", async (event) => {
       link: $("link").value,
       categories: boxes().filter((box) => box.checked).map((box) => box.value),
       supplied: $("supplied").value.split("\n"),
+      lab_marks: $("lab-marks").checked,
     });
     location.hash = id;
   } catch (error) {
@@ -151,6 +152,7 @@ function showResults(job) {
   const facts = [`${plural(result.files_read, "file")} read`];
   if (result.commit) facts.push(`version ${result.commit.slice(0, 7)}`);
   if (job.branch) facts.push(`branch ${job.branch}`);
+  if (result.to_confirm.length) facts.unshift(`${result.to_confirm.length} dismissed critical not counted`);
   if (result.tools.length) facts.push(`uses ${result.tools.join(" and ")}`);
   $("about").textContent = facts.join(", ");
   $("download").href = `/api/jobs/${job.id}/report`;
@@ -158,8 +160,10 @@ function showResults(job) {
   $("category").replaceChildren(make("option", { value: "", text: "All" }), ...categories.map((name) => make("option", { value: name, text: name })));
   $("find").value = "";
   $("limit-list").replaceChildren(...result.limits.map((text) => make("li", { text })));
-  $("accepted").hidden = !result.accepted.length;
-  $("accepted-list").replaceChildren(...result.accepted.map((text) => make("li", { text })));
+  for (const [id, lines] of [["to-confirm", result.to_confirm], ["dismissed", result.dismissed]]) {
+    $(id).hidden = !lines.length;
+    $(`${id}-list`).replaceChildren(...lines.map((text) => make("li", { text })));
+  }
   drawMarks(result.marks || []);
   drawRisks(total);
   drawProblems();
@@ -170,7 +174,7 @@ function showResults(job) {
 function drawMarks(marks) {
   const total = marks.reduce((sum, item) => sum + item.points, 0);
   $("marks").hidden = !marks.length;
-  $("marks-title").textContent = `Marks lost so far: about ${total.toFixed(2)}`;
+  $("marks-title").textContent = `Lab marks lost so far (experimental): about ${total.toFixed(2)}`;
   $("marks-rows").replaceChildren(...marks.map((item) => make("tr", {},
     make("th", { scope: "row", text: item.category }),
     make("td", { text: item.level ? `${item.level} of 3` : "Nothing found" }),

@@ -4,7 +4,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -26,6 +26,26 @@ TEXT_SUFFIXES = {
     ".json", ".ipynb", ".example", ".sample", ".template", ".env", ".dbml", ".dbdiagram", ".properties",
     ".tf", ".xml", ".html", ".css", ".js", "",
 }  # fmt: skip
+
+
+def covering(path: str, places: Iterable[str]) -> str | None:
+    """The first of these files or folders that is this path or holds it."""
+    for place in places:
+        name = place.strip("/")
+        if name and (path == name or path.startswith(name + "/")):
+            return place
+    return None
+
+
+@dataclass
+class LeftOut:
+    """What wasn't checked in full, so that a report can say so."""
+
+    excluded: dict[str, list[str]] = field(default_factory=dict)  # each setting, and the files it covers
+    supplied: dict[str, list[str]] = field(default_factory=dict)
+    unread: dict[str, str] = field(default_factory=dict)  # each file, and why
+    not_opened: list[str] = field(default_factory=list)  # data files, and kinds of file no check reads
+    folders: set[str] = field(default_factory=set)  # skipped because of their name, such as build
 
 
 def strings_in(value: object) -> Iterator[str]:
@@ -103,14 +123,23 @@ class Project:
     paths: list[str] = field(default_factory=list)
     files: list[SourceFile] = field(default_factory=list)
     cells: list[SourceFile] = field(default_factory=list)
-    unread: list[str] = field(default_factory=list)
+    left_out: LeftOut = field(default_factory=LeftOut)
     git_problems: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
-        self.paths = [path for path in self._list_paths() if not path.startswith(tuple(self.excluded))]
+        self.left_out.excluded = {place: [] for place in self.excluded}
+        for path in self._list_paths():
+            if place := covering(path, self.excluded):
+                self.left_out.excluded[place].append(path)
+            else:
+                self.paths.append(path)
         for path in self.paths:
             self._read(path)
+        for place in self.supplied:
+            covered = [path for path in self.paths if covering(path, [place])]
+            if covered or place not in SUPPLIED_FOLDERS:
+                self.left_out.supplied[place] = covered
 
     # -- listing -----------------------------------------------------------
 
@@ -145,12 +174,29 @@ class Project:
         if self.has_git:
             listed = self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
             found = {path for path in listed if path and (self.root / path).is_file()}
+            folders = {path.rstrip("/") for path in listed if path and (self.root / path).is_dir()}
         else:
-            found = set()
-            for folder, subfolders, names in os.walk(self.root):
+            found, folders = set(), set()
+            for folder, subfolders, names in os.walk(self.root, onerror=self._cannot_open):
+                inside = Path(folder).relative_to(self.root)
+                self.left_out.folders.update(
+                    (inside / name).as_posix() for name in subfolders if name in SKIPPED_FOLDERS - {".git"}
+                )
                 subfolders[:] = [name for name in subfolders if name not in SKIPPED_FOLDERS]
-                found.update((Path(folder) / name).relative_to(self.root).as_posix() for name in names)
-        return sorted(path for path in found if not SKIPPED_FOLDERS & set(Path(path).parts[:-1]))
+                folders.update((inside / name).as_posix() for name in subfolders if (Path(folder) / name).is_symlink())
+                found.update((inside / name).as_posix() for name in names)
+        for path in found | folders:
+            parts = Path(path).parts
+            if skipped := next((n for n, name in enumerate(parts[:-1], 1) if name in SKIPPED_FOLDERS), 0):
+                self.left_out.folders.add("/".join(parts[:skipped]))
+                found.discard(path)
+            elif path in folders and not covering(path, self.excluded):
+                self.left_out.unread[path] = "a link to a folder, or a repository of its own"
+        return sorted(found)
+
+    def _cannot_open(self, error: OSError) -> None:
+        path = Path(error.filename or self.root).relative_to(self.root).as_posix()
+        self.left_out.unread[path] = "the folder can't be opened"
 
     @cached_property
     def tracked(self) -> set[str]:
@@ -170,20 +216,22 @@ class Project:
         suffix = full.suffix.lower()
         is_private = full.name == ".env" or re.fullmatch(r"\.env\.(local|prod|dev|test)", full.name)
         if suffix in DATA_SUFFIXES or suffix not in TEXT_SUFFIXES or is_private:
+            self.left_out.not_opened.append(path)
             return
         # A link could lead outside the project, so it is listed but never followed.
         if full.is_symlink() or not full.resolve().is_relative_to(self.root):
-            self.unread.append(path)
+            self.left_out.unread[path] = "a link, which is never followed"
             return
         try:
             if full.stat().st_size > MAX_TEXT_BYTES:
-                self.unread.append(path)
+                self.left_out.unread[path] = f"larger than {MAX_TEXT_BYTES // 1_000_000} MB"
                 return
             text = full.read_bytes().decode("utf-8-sig")
-        except (OSError, UnicodeDecodeError):
-            self.unread.append(path)
+        except (OSError, UnicodeDecodeError) as error:
+            self.left_out.unread[path] = "it can't be opened" if isinstance(error, OSError) else "it isn't UTF-8 text"
             return
         if "\0" in text:
+            self.left_out.unread[path] = "it isn't text"
             return
         if suffix == ".ipynb":
             self._read_notebook(path, text)
@@ -204,7 +252,7 @@ class Project:
                 outputs = "\n".join(strings_in(cell.get("outputs", [])))
                 self.cells.append(SourceFile(path, source, cell=number, outputs=outputs))
         except (ValueError, KeyError, TypeError, AttributeError):
-            self.unread.append(path)
+            self.left_out.unread[path] = "the notebook is damaged"
 
     @cached_property
     def secret_values(self) -> SecretValues:
@@ -219,7 +267,7 @@ class Project:
 
     def is_supplied(self, path: str) -> bool:
         """Files handed out with the lab aren't the author's work."""
-        return path.startswith(tuple(self.supplied))
+        return covering(path, self.supplied) is not None
 
     def _own(self, suffixes: tuple[str, ...]) -> list[SourceFile]:
         return [file for file in self.files if file.suffix in suffixes and not self.is_supplied(file.path)]

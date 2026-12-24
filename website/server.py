@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "skills/data-hygiene/scripts"))
 
 from data_hygiene.checks import covered_rules  # noqa: E402 - needs the path above
 from data_hygiene.model import CATEGORIES, rules  # noqa: E402
+from data_hygiene.settings import SettingsError, named_places  # noqa: E402
 from jobs import BadRequest, Job, Runner, read_link  # noqa: E402
 
 PAGES = {
@@ -62,12 +63,15 @@ def read_request(content: object) -> Job:
         raise BadRequest("One of the chosen checks doesn't exist.")
     if not isinstance(supplied, list) or not all(isinstance(path, str) for path in supplied):
         raise BadRequest("The list of supplied files isn't in the expected form.")
-    paths = [path.strip().removeprefix("./") for path in supplied if path.strip()]
-    if len(paths) > MAX_SUPPLIED or any(len(path) > 300 for path in paths):
+    if len(supplied) > MAX_SUPPLIED or any(len(path) > 300 for path in supplied):
         raise BadRequest("The list of supplied files is too long.")
-    if any(path in (".", "/") for path in paths):
-        raise BadRequest("Name the supplied files one by one. A dot would leave out the whole project.")
-    return Job(owner, repo, branch, chosen, paths)
+    try:
+        paths = named_places([path for path in supplied if path.strip()], "supplied")
+    except SettingsError as error:
+        raise BadRequest(f"Name the supplied files one by one: {error}") from error
+    if not isinstance(lab_marks := content.get("lab_marks", False), bool):
+        raise BadRequest("The choice about lab marks isn't in the expected form.")
+    return Job(owner, repo, branch, chosen, list(paths), lab_marks)
 
 
 class Handler(BaseHTTPRequestHandler):

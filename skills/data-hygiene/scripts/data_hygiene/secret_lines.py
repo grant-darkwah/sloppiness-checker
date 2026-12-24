@@ -84,6 +84,8 @@ GIVES_VALUE = re.compile(r"(?i)\b(?:value|default|content)\b")
 TABLE_RULE = re.compile(r"[\s|:+-]*-[\s|:+-]*")
 COLUMN_NAMES = re.compile(r"\s*['\"]?\w+['\"]?(?:\s?[,;\t]\s?['\"]?\w+['\"]?)+\s*")
 PARTS = re.compile(r"[^\s'\"`,;()\[\]{}<>=]+")
+# The value in "login -p ...", however short or ordinary it is.
+SHORT_OPTION = re.compile(r"\s['\"]?-[apPwW]['\",\s]{0,4}([^\s'\"`,;()\[\]{}<>=$-][^\s'\"`,;()\[\]{}<>]*)")
 
 
 @lru_cache(maxsize=20_000)
@@ -222,6 +224,8 @@ def secret_values(lines: list[str], hidden: frozenset[int]) -> SecretValues:
         if len(line) > LONGEST_LINE:
             continue
         given = hide(line)[1] if len(line) <= LONGEST_NAMED_LINE else []
+        if LOGIN.search(line):
+            given = [*given, *SHORT_OPTION.findall(line)]
         for value in (*given, *PARTS.findall(line)):
             named = names_secret(value)
             if len(value) >= 6 and not named and is_unusual(value):

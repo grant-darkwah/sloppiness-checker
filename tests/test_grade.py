@@ -1,18 +1,15 @@
-"""The review, grade, trace and train commands: nothing invented, nothing hidden, and the sums are right."""
+"""The review, report, trace and train commands: nothing invented, nothing hidden, and the sums are right."""
 
-import io
 import json
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from examples import FAKE_VALUE
-from helpers import project, write
+from helpers import project, run, write
 
 from data_hygiene.checks import covered_rules
-from data_hygiene.cli import main
 from data_hygiene.grading import WEIGHTS, grade, points, totals
 from data_hygiene.model import CATEGORIES, Finding, rules
 from data_hygiene.project import Project
@@ -52,13 +49,6 @@ def finding(rule, risk="", confidence="likely"):
 
 def graded(*findings):
     return {c.name: c for c in grade(Result(Path("shop"), findings=list(findings)))}
-
-
-def run(*arguments):
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        code = main([str(item) for item in arguments])
-    return code, out.getvalue(), err.getvalue()
 
 
 class Reviews(unittest.TestCase):
@@ -180,7 +170,7 @@ class Grades(unittest.TestCase):
 
     def test_a_grade_without_a_review_says_so(self):
         with project(CODE) as folder:
-            text = run("grade", folder)[1]
+            text = run("report", folder, "--lab-marks")[1]
         self.assertIn("The AI review hasn't", text)
         self.assertIn("not the real grade", text)
 
@@ -198,12 +188,25 @@ class Training(unittest.TestCase):
         self.assertIn("known categories", " ".join(read_review(REAL_REVIEW.replace("Pipeline reliability", "Dashboards")).problems))
         self.assertTrue(read_review("Well done!").problems)
 
+    def test_marks_saved_by_an_older_version_can_still_be_compared(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:
+            saved, real = Path(elsewhere) / "grade.json", Path(elsewhere) / "real.md"
+            real.write_text(REAL_REVIEW, encoding="utf-8")
+            run("report", folder, "--lab-marks", "--format", "json", "--output", saved)
+            new = run("train", real, "--grade", saved)
+            saved.write_text(json.dumps(json.loads(saved.read_text(encoding="utf-8"))["lab_marks"]), encoding="utf-8")
+            self.assertEqual(run("train", real, "--grade", saved), new)
+            run("scan", folder, "--format", "json", "--output", saved)
+            code, _, error = run("train", real, "--grade", saved)
+        self.assertEqual((new[0], code), (0, 2))
+        self.assertIn("--lab-marks", error)
+
     def test_missed_remarks_are_listed(self):
         with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:
             saved, real = Path(elsewhere) / "grade.json", Path(elsewhere) / "real.md"
             real.write_text(REAL_REVIEW, encoding="utf-8")
-            self.assertEqual(run("grade", folder, "--format", "json", "--output", saved)[0], 0)
-            outcome = compare(read_review(REAL_REVIEW), json.loads(saved.read_text(encoding="utf-8")))
+            self.assertEqual(run("report", folder, "--lab-marks", "--format", "json", "--output", saved)[0], 0)
+            outcome = compare(read_review(REAL_REVIEW), json.loads(saved.read_text(encoding="utf-8"))["lab_marks"])
             code, text, _ = run("train", real, "--grade", saved)
         self.assertIn("refresh.sql", [entry["path"] for entry in outcome["missed"]])
         self.assertIn("load.sql", [entry["path"] for entry in outcome["same_file_and_category"]])
@@ -266,7 +269,7 @@ class Commands(unittest.TestCase):
             review, brief = Path(elsewhere) / "review.json", Path(elsewhere) / "brief.md"
             write(elsewhere, {"brief.md": Tracing.BRIEF})
             self.assertEqual(run("checklist", folder, "--output", review)[0], 0)
-            self.assertEqual(run("grade", folder, "--review", review)[0], 0)
+            self.assertEqual(run("report", folder, "--lab-marks", "--review", review)[0], 0)
             self.assertEqual(run("trace", folder, "--brief", brief)[0], 0)
             self.assertEqual(before, {p.name: p.read_bytes() for p in folder.iterdir()})
 
@@ -274,8 +277,8 @@ class Commands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:
             write(elsewhere, {"wrong.json": "[]", "broken.json": "{", "brief.pdf": "x"})
             for arguments in (
-                ("grade", folder, "--review", Path(elsewhere) / "wrong.json"),
-                ("grade", folder, "--review", Path(elsewhere) / "broken.json"),
+                ("report", folder, "--review", Path(elsewhere) / "wrong.json"),
+                ("report", folder, "--review", Path(elsewhere) / "broken.json"),
                 ("trace", folder), ("trace", folder, "--brief", Path(elsewhere) / "brief.pdf"),
                 ("train", folder / "README.md", "--grade", Path(elsewhere) / "wrong.json"),
                 ("checklist", folder, "--output", folder / "review.json"),

@@ -66,7 +66,7 @@ class Links(unittest.TestCase):
     def test_a_bad_request_is_explained(self):
         good = {"link": LINK, "categories": ["quality"], "supplied": ["resources/", " "]}
         self.assertEqual(read_request(good).supplied, ["resources/"])
-        for change in ({"categories": []}, {"categories": ["nope"]}, {"categories": [["quality"]]}, {"supplied": ["."]}, {"supplied": "x"}, {"link": 3}):
+        for change in ({"categories": []}, {"categories": ["nope"]}, {"categories": [["quality"]]}, {"supplied": ["."]}, {"supplied": ["./"]}, {"lab_marks": "yes"}, {"supplied": "x"}, {"link": 3}):
             with self.subTest(change=change), self.assertRaises(BadRequest):
                 read_request({**good, **change})
 
@@ -99,8 +99,8 @@ class Website(unittest.TestCase):
         finally:
             connection.close()
 
-    def start(self, categories=tuple(CATEGORIES), supplied=()):
-        body = json.dumps({"link": LINK, "categories": list(categories), "supplied": list(supplied)})
+    def start(self, categories=tuple(CATEGORIES), supplied=(), **more):
+        body = json.dumps({"link": LINK, "categories": list(categories), "supplied": list(supplied), **more})
         status, text, _ = self.ask("POST", "/api/jobs", body)
         self.assertEqual(status, 202, text)
         return json.loads(text)["id"]
@@ -134,7 +134,7 @@ class Website(unittest.TestCase):
 
     def test_only_the_chosen_checks_run(self):
         with copy_of(SHOP):
-            job = self.finish(self.start(["reliability"]))
+            job = self.finish(self.start(["reliability"], lab_marks=True))
         self.assertEqual({p["category"] for p in job["result"]["problems"]}, {CATEGORIES["reliability"]})
         self.assertEqual([m["category"] for m in job["result"]["marks"]], [CATEGORIES["reliability"]])
         self.assertEqual((job["result"]["marks"][0]["level"], job["result"]["marks"][0]["points"]), (1, 1.09))
@@ -146,6 +146,19 @@ class Website(unittest.TestCase):
         with copy_of(SHOP):
             job = self.finish(self.start(["reliability"], ["load.py"]))
         self.assertNotIn("REL-14", {p["rule"] for p in job["result"]["problems"]})
+
+    def test_dismissed_criticals_and_excluded_files_are_shown(self):
+        hidden = f'exclude = ["old/"]\n[[exceptions]]\nrule = "GOV-01"\npath = "*"\nreason = "The dev password {FAKE_VALUE} is fine"\n'
+        with copy_of({**SHOP, "old/a.sql": "SELECT 1;\n", ".data-hygiene.toml": hidden}):
+            job = self.finish(self.start())
+        self.assertEqual(job["error"], "")
+        self.assertIn("settings.ini:2", " ".join(job["result"]["to_confirm"]))
+        self.assertIn("old/a.sql", " ".join(job["result"]["limits"]))
+        self.assertEqual(job["result"]["marks"], [])
+        self.assertNotIn(FAKE_VALUE, json.dumps(job))
+        report = self.ask("GET", f"/api/jobs/{job['id']}/report")[1]
+        self.assertIn("Needs a person to confirm", report)
+        self.assertNotIn("Lab marks", report)
 
     def test_a_broken_settings_file_is_explained(self):
         with copy_of({**SHOP, ".data-hygiene.toml": "exclude = ["}):
