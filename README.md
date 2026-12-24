@@ -86,3 +86,7 @@ It puts each version in its own folder in `~/.local/share/data-hygiene-versions`
 **Open gap:** no person reviews changes yet. An AI review isn't a replacement for one.
 
 `docs/original-tool-review.md` explains what was kept from the tool that inspired this one, `kephas-here/zero-slopiness`.
+
+## Licence
+
+For the owner's personal use only. `PERMISSION.md` says what the original author agreed to. Keep this repository private, and ask the author again before sharing the tool or using it at work.

@@ -2,7 +2,7 @@
 
 Status: draft for approval (Stage 0).
 
-Source: [kephas-here/zero-slopiness](https://github.com/kephas-here/zero-slopiness) at commit `305f1f2`. It has no licence file, so its author's permission is needed before this is shared.
+Source: [kephas-here/zero-slopiness](https://github.com/kephas-here/zero-slopiness) at commit `305f1f2`. It has no licence file. Its author gave permission for personal use only: see `PERMISSION.md`.
 
 - **Keep:** the same idea, unchanged.
 - **Adapt:** the same idea, rewritten for Python, SQL and data work.
