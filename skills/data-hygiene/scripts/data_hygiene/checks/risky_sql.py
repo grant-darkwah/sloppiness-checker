@@ -4,18 +4,25 @@ import re
 from collections.abc import Iterator
 
 from ..model import Finding
-from ..project import Project
-from ..sqltext import Statement, exp
+from ..project import Project, SourceFile
+from ..sqltext import Statement, exp, hide_comments
 from .registry import by_file, check
 from .sql import LANDING, short, statements
 
 NAME = r"[\w.\"{}$`\[\]]+"
+SCHEMA = r"(?:[\w\"`\[\]{}$]{0,80}\.){0,3}[\"`\[]?"  # an optional schema, and the quote that opens a name
 ANY_LOAD = re.compile(
-    r"(?i)\bINSERT\s+(?:INTO|OVERWRITE)\b|\bMERGE\s+INTO\b|\bCOPY\s|\bto_sql\(|\bsaveAsTable\(|\binsertInto\("
+    r"(?i)\bINSERT\s|\bMERGE\s|\bCOPY\s|\bINTO\s+TABLE\b|\bto_sql\(|\bsaveAsTable\(|\binsertInto\("
     r"|\.(?:run|execute)\(\s*(?:self\.)?\w+\s*[,)]"  # a query kept in a variable, which may be the load
 )
 # Files whose whole purpose is to empty or remove things, and tests, which clean up after themselves.
-MEANT_TO_CLEAR = re.compile(r"(?i)tear_?down|clean|reset|drop|down\b|rollback|destroy|undo|(?:^|/)tests?/|(?:^|/)(?:test|check)_")
+MEANT_TO_CLEAR = re.compile(
+    r"(?i)(?:^|[/_.-])(?:tear_?down|clean_?up|reset|drop|down|rollback|destroy|undo|truncate|purge|wipe)(?:[/_.-]|$)"
+    r"|(?:^|/)tests?/|(?:^|/)(?:test|check)_"
+)
+AN_OLD_COPY = re.compile(r"(?i)_(?:old|bak|backup|new|copy|prev|previous|swap)$")
+ENDS_IN_A_BLANK = re.compile(r"(?<![=,(])\s(?:placeholder|\{\w*\}|%s)\s*;?\s*$")  # often a WHERE that's filled in later
+MOST_TABLES = 40  # in one command
 SAYS_EVERY_ROW = re.compile(r"(?i)\b(?:all|every|whole|entire|full|backfill)\b")
 ONE_ROW = re.compile(r"(?i)param|bound|setting|config|total|overall|grand|constant|today|latest|current|threshold|limits?$")
 
@@ -30,9 +37,21 @@ def lines_by_file(project: Project) -> dict[str, list[str]]:
 
 
 def whole_text(project: Project, path: str) -> str:
-    """The whole file, or for a notebook every cell in it."""
+    """The whole file without its SQL comments, or for a notebook every cell in it."""
     notebook = re.sub(r" \(cell \d+\)$", "", path)
-    return "\n".join(file.text for file in [*project.sql, *project.python] if notebook in (file.path, file.label))
+    found = [file for file in [*project.sql, *project.python] if notebook in (file.path, file.label)]
+    return "\n".join(map(without_comments, found))
+
+
+def without_comments(file: SourceFile) -> str:
+    return hide_comments(file.text) if file.suffix == ".sql" else file.text
+
+
+def added_later(project: Project, item: Statement) -> bool:
+    """Whether Python adds a WHERE to this query on one of the next few lines."""
+    file = next((file for file in project.python if item.path in (file.path, file.label)), None)
+    following = file.lines[item.line - 1 : item.line + 8] if file else ()
+    return any(re.search(r"(?i)['\"]\s*(?:WHERE|AND)\b", line) for line in following)
 
 
 def last_name(table: str) -> str:
@@ -49,18 +68,20 @@ def fills(table: str) -> re.Pattern:
     """Anything that puts rows into this table, in SQL, a shell command or Python."""
     if known_when_run(table):
         return ANY_LOAD  # the name is only known when the code runs
-    name = re.escape(table)
+    name = rf"{SCHEMA}{re.escape(table)}\b"
     return re.compile(
-        rf"(?i)\b(?:INSERT\s+(?:INTO|OVERWRITE)(?:\s+TABLE)?|MERGE\s+INTO|COPY)\s+(?:[\w\"`\[\]]+\.)*[\"`\[]?{name}\b"
-        rf"|\bBULK\s+INSERT\s+(?:[\w\"`\[\]]+\.)*[\"`\[]?{name}\b|\bto_sql\(\s*[^)]*?['\"]{name}['\"]|\b(?:saveAsTable|insertInto|jdbc|copy_\w+|write_pandas)\([^)]*?\b{name}\b"
+        rf"(?i)\bINTO\s+(?:TABLE\s+)?{name}|\b(?:INSERT|MERGE|COPY)\s+(?:(?:IGNORE|OVERWRITE|TABLE)\s+)*{name}"
+        rf"|\bto_sql\(\s*[^)]{{0,300}}?['\"]{re.escape(table)}['\"]"
+        rf"|\b(?:saveAsTable|insertInto|writeTo|jdbc|copy_\w+|write_pandas)\([^)]{{0,300}}?\b{re.escape(table)}\b"
     )
 
 
 def creates(table: str) -> re.Pattern:
-    name = re.escape(table)
+    name = rf"{SCHEMA}{re.escape(table)}\b"
     return re.compile(
-        rf"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:\w+\s+)?(?:TABLE|SCHEMA|DATABASE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w\"`\[\]{{}}$]*\.)*[\"`\[]?{name}\b"
-        rf"|\bRENAME\s+TO\s+(?:[\w\"`\[\]]+\.)*[\"`\[]?{name}\b|\bINTO\s+(?:[\w\"`\[\]]+\.)*[\"`\[]?{name}\s+FROM\b|\bto_sql\(\s*[^)]*?['\"]{name}['\"]|\bsaveAsTable\([^)]*?\b{name}\b"
+        rf"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:\w+\s+)?(?:TABLE|SCHEMA|DATABASE)\s+(?:IF\s+NOT\s+EXISTS\s+)?{name}"
+        rf"|\bRENAME\s+TO\s+{name}|\bINTO\s+{name}\s+FROM\b|\bsp_rename\s+['\"]?[^\s,]{{1,200}}\s*,\s*['\"]?{name}"
+        rf"|\bto_sql\(\s*[^)]{{0,300}}?['\"]{re.escape(table)}['\"]|\b(?:saveAsTable|writeTo)\([^)]{{0,300}}?\b{re.escape(table)}\b"
     )
 
 
@@ -72,6 +93,8 @@ def changes_every_row(project: Project) -> Iterator[Finding]:
         if not match or re.search(r"(?i)\bWHERE\b", item.code) or MEANT_TO_CLEAR.search(item.path):
             continue
         table, whole = last_name(match[2]), whole_text(project, item.path)
+        if ENDS_IN_A_BLANK.search(item.code[match.end() :]) or (item.embedded and added_later(project, item)):
+            continue
         called = "a table named when the code runs" if known_when_run(table) else f"'{table}'"
         if LANDING.search(table) or SAYS_EVERY_ROW.search(comment_above(item, texts)):
             continue
@@ -91,16 +114,15 @@ def changes_every_row(project: Project) -> Iterator[Finding]:
 @check("REL-22")
 def removed_and_not_replaced(project: Project) -> Iterator[Finding]:
     found = []
-    everything = "\n".join(file.text for file in [*project.sql, *project.python, *project.shell])
+    everything = "\n".join(map(without_comments, [*project.sql, *project.python, *project.shell]))
     for item in statements(project):
         dropped = re.match(rf"(?i)\s*DROP\s+(?:TABLE|SCHEMA|DATABASE)\s+(?:IF\s+EXISTS\s+)?({NAME}(?:\s*,\s*{NAME})*)", item.code)
         emptied = re.match(rf"(?i)\s*TRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?({NAME}(?:\s*,\s*{NAME})*)", item.code)
         if not (dropped or emptied) or MEANT_TO_CLEAR.search(item.path):
             continue
         whole = whole_text(project, item.path)
-        for name in re.split(r"\s*,\s*", (dropped or emptied)[1]):
-            table = last_name(name)
-            if LANDING.search(table) or not re.search(r"\w", table) or "placeholder" in table:
+        for table in list(dict.fromkeys(map(last_name, re.split(r"\s*,\s*", (dropped or emptied)[1]))))[:MOST_TABLES]:
+            if LANDING.search(table) or AN_OLD_COPY.search(table) or not re.search(r"\w", table) or known_when_run(table):
                 continue
             # A dropped table has to come back in the same file. An emptied one may be filled by another step.
             if creates(table).search(whole) if dropped else fills(table).search(everything):
@@ -123,7 +145,7 @@ def is_one_row(query) -> bool:
     return source is None or any(True for column in query.expressions for _ in column.find_all(exp.AggFunc) if not column.find(exp.Window))
 
 
-def unmatched_tables(select, steps: dict) -> Iterator[tuple[object, str]]:
+def unmatched_tables(select, steps: dict, *, says_cross: bool) -> Iterator[tuple[object, str]]:
     """The tables in a query that nothing links to the tables before them."""
     source = select.args.get("from_") or select.args.get("from")
     joins = select.args.get("joins") or []
@@ -131,17 +153,26 @@ def unmatched_tables(select, steps: dict) -> Iterator[tuple[object, str]]:
         return
     where = select.args.get("where")
     linked, loose = set(), False
-    for test in where.find_all(exp.Predicate) if where else ():
+    for test in where.find_all(exp.Predicate, exp.Func) if where else ():
+        if isinstance(test, exp.Connector):
+            continue  # AND and OR only hold other tests
         names = {column.table.lower() for column in test.find_all(exp.Column)}
         loose = loose or ("" in names and len(list(test.find_all(exp.Column))) > 1)
         if len(names) > 1:
             linked |= names
     if loose:
         return  # a column without its table's name could belong to either
+    seen = {source.this.alias_or_name.lower()}
     for join in joins:
-        table = join.this
-        if join.args.get("on") or join.args.get("using") or join.args.get("kind") or join.args.get("method"):
+        table, kind = join.this, join.args.get("kind")
+        earlier, seen = seen, {*seen, table.alias_or_name.lower()}
+        if join.args.get("on") or join.args.get("using") or join.args.get("method"):
             continue
+        # The parser reads a JOIN with no ON as a CROSS JOIN, so look at which one was written.
+        if kind and not (kind == "INNER" or (kind == "CROSS" and not says_cross)):
+            continue
+        if isinstance(table, exp.Table) and table.db.lower() in earlier:
+            continue  # a list kept inside a row of an earlier table, as in "orders o, o.items"
         name = table.alias_or_name
         query = table.this if isinstance(table, exp.Subquery) else steps.get(table.name)
         if not isinstance(table, exp.Table | exp.Subquery) or (isinstance(table, exp.Table) and not isinstance(table.this, exp.Identifier)):
@@ -163,20 +194,25 @@ def accidental_cross_joins(project: Project) -> Iterator[Finding]:
         if not re.search(r"(?i)\bFROM\b[^;]*(?:,|\bJOIN\b)", item.code) or item.tree is None:
             continue
         steps = {step.alias: step.this for step in item.tree.find_all(exp.CTE)}
+        says_cross = re.search(r"(?i)\bCROSS\s+JOIN\b", item.code) is not None
         for select in item.tree.find_all(exp.Select):
-            for join, name in unmatched_tables(select, steps):
+            for join, name in unmatched_tables(select, steps, says_cross=says_cross):
                 message = f"Nothing says how '{name}' matches the table before it, so every row is paired with every other row"
                 found.append(Finding("COR-21", item.path, item.line_of(join), message, short(join.sql())))
     yield from by_file(found)
+
+
+EVERYBODY = re.compile(r"(?i)\s*(?:ROLE\s+|GROUP\s+)?(?:\"?PUBLIC\"?(?![\w.])|`account users`)")
+LONGEST_GRANT = 4000
 
 
 @check("GOV-13")
 def access_for_everyone(project: Project) -> Iterator[Finding]:
     found = []
     for item in statements(project):
-        code = item.code
-        grant = re.match(r"(?is)\s*GRANT\s+(?P<what>.+?)\s+(?:ON\s+(?P<on>.+?)\s+)?TO\s+(?P<who>.+)", code)
-        if grant and re.match(r"(?i)(?:ROLE\s+|GROUP\s+)?\"?PUBLIC\"?\b", grant["who"]):
+        code = item.code[:LONGEST_GRANT]
+        grant = re.match(r"(?is)\s*GRANT\s+(?P<what>.+?)\s+TO\s+(?P<who>.+)", code)
+        if grant and any(EVERYBODY.match(who) for who in grant["who"].split(",")):
             message = "This gives access to everybody who can log in to the database"
             found.append(Finding("GOV-13", item.path, item.line, message, short(item.text, 80), "certain"))
         elif grant and re.search(r"(?i)\bALL\b", grant["what"]) and re.search(r"\*\.\*|'%'", code):

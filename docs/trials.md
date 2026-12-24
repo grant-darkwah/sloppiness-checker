@@ -58,13 +58,22 @@ Not fixed yet: copies that are kept the same on purpose, and similar files whose
 
 ## The password finder and Gitleaks
 
-[Gitleaks](https://github.com/gitleaks/gitleaks) is a well-known tool for finding passwords. I planted the same made-up ones for version 8.30.1 and for this tool's finder:
+[Gitleaks](https://github.com/gitleaks/gitleaks) is a well-known tool for finding passwords. Two fresh AI reviewers each made up their own passwords, keys and harmless lines before they read this tool's code, and tried version 8.30.1 and this tool on the same files:
 
-| Planted | This tool before | Gitleaks | This tool now |
+| Round | Planted | This tool | Gitleaks |
 |---|---|---|---|
-| 30 keys from well-known services | 9 | 26 | 30 |
-| 20 ways to write a generated password | 11 | 13 | 20 |
-| 20 ways to write an ordinary one, such as `Accra2024!` | 11 | 0 | 20 |
-| 22 harmless lines that look similar (lower is better) | 2 | 0 | 0 |
+| 1, before the finder was rewritten | 162 passwords and keys | 108 | 53 |
+| | 87 harmless lines (lower is better) | 9 | 2 |
+| 2, after it was rewritten | 128 passwords and keys | 113 | 49 |
+| | 132 harmless lines (lower is better) | 5 | 0 |
 
-The last column flatters this tool, because the cases and the fix were written by the same author. With other random values it missed up to 2 of the 70. Gitleaks knows many more services, but adding it would mean another program for everybody to install, so it isn't used.
+By kind, round 2 found 34 of 38 service keys (Gitleaks 32), 54 of 60 generated passwords (16) and 25 of 30 ordinary ones such as `Accra2024!` (1). The common misses and false alarms from round 2 were fixed afterwards and are now tests, but nobody independent has measured it again since.
+
+Gitleaks raises fewer false alarms and knows many more services. It isn't used here, because it misses most ordinary passwords, and it would be another program for everybody to install.
+
+**Still missed:**
+
+- files of a kind that isn't opened, such as `.pem`, `.ps1`, `.java` and `Dockerfile.prod`, and files that aren't UTF-8. The report counts or lists them
+- a password with no password-like name near it, such as `("etl", "...")`
+- one in a table in a document, or shorter than 6 characters
+- old ones in the git history of `.json`, `.csv` and `.ipynb` files

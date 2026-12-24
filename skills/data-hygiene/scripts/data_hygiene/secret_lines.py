@@ -22,6 +22,7 @@ from .redact import (
     names_a_secret,
     redact,
 )  # fmt: skip
+from .service_keys import MARKERS, SECRET_PATTERNS
 
 LINES_AFTER = 40
 LONGEST_NAMED_LINE = 500  # a longer line that names a password is hidden without looking closer
@@ -150,7 +151,7 @@ def lines_beside(lines: list[str], index: int) -> range:
         return deeper(lines, index)
     if re.match(r"(?i)\s*insert\s+into\b", line):
         statement = until(re.compile(r";\s*(?:--.*)?$"), SEED_LINES)
-        columns = "\n".join(lines[index : index + 40])[:4000]
+        columns = "\n".join(lines[index : min(statement.stop, index + 40)])[:4000]
         return statement if names_secret(columns) or LOGIN.search(line) else range(index, index)
     if not names_secret(line):
         return range(index, index)
@@ -219,6 +220,12 @@ def hidden_lines(text: str) -> frozenset[int]:
         if end > index and may_hold_secret(" ".join(line.rstrip("\\") for line in lines[index : end + 1])):
             hidden.update(range(index + 1, end + 2))
         index += 1
+    # A key is hidden even when a report quotes only the first half of its line.
+    for kind, pattern in SECRET_PATTERNS.items():
+        if any(marker in text for marker in MARKERS[kind]):
+            for match in pattern.finditer(text):
+                first = text.count("\n", 0, match.start()) + 1
+                hidden.update(range(first, first + match[0].count("\n") + 1))
     return frozenset(hidden)
 
 

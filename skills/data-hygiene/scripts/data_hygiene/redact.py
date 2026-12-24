@@ -1,61 +1,22 @@
-"""Find secrets, and hide them in written text such as messages and notes. See secret_lines.py for quoted code."""
+"""Hide secrets in written text such as messages and notes. See secret_lines.py for quoted code."""
 
 import re
-from collections.abc import Iterator
 from functools import lru_cache
 from typing import NamedTuple
 
-from .service_keys import MARKERS, SECRET_PATTERNS
+from .service_keys import SECRET_PATTERNS
 
-NAME_MARKERS = (
-    "password", "passwd", "pwd", "secret", "apikey", "api_key", "accesskey", "access_key", "token", "identified",
-)  # fmt: skip
-# A name such as DB_PASSWORD, then = or :, then a quoted value (or an unquoted one in settings files).
-# The lengths are limited because long runs of text, such as images saved in notebooks, are slow to search.
-_WORD = r"(?:password|passwd|pwd|secret(?:\.key)?|api[_.]?key|access[_.]?key|(?<!max_)(?<!num_)token)"
-# password_file, SECRET_NAME and API_KEY_HEADER say where a secret is or what it's called.
-_ABOUT_IT = (
-    r"(?:name|header|path|file|url|uri|arn|type|field|column|prefix|scope|expiry|ttl|policy|length|limit|count|label)"
-)
-_NAME = rf"(?i:[\w-]{{0,40}}{_WORD}(?![\w-]*{_ABOUT_IT}(?![\w-]))[\w-]{{0,40}})"
-QUOTED_SECRET = re.compile(rf"\b{_NAME}['\"]?\s*[:=]\s*(?P<quote>['\"])(?P<value>[^'\"\n]{{6,}})(?P=quote)")
-PLAIN_SECRET = re.compile(
-    rf"(?m)^\s*(?:export\s+|-\s*)?(?:[\w-]{{1,40}}\.){{0,6}}{_NAME}[ \t]*[:=][ \t]*"
-    r"(?P<value>[^\s'\"#]{6,})[ \t]*(?:#.*)?$"
-)
-# Other ways to give a password, each with its own surroundings.
-_ODD = r"(?=[^\s'\"`]*[\d!@#%^&*+~?])"  # with a digit or a sign, which an ordinary word in a sentence doesn't have
-GIVEN_DIRECTLY = tuple(
-    re.compile(pattern)
-    for pattern in (
-        # os.getenv("DB_PASSWORD", "...") and .option("password", "...")
-        rf"(?:getenv|\.get|\.pop|\.setdefault|\.option|\.config|\.set|\.setProperty)\(\s*['\"](?:[\w-]{{1,40}}\.){{0,6}}{_NAME}['\"]\s*,\s*"
-        r"(?:default\s*=\s*)?(?P<quote>['\"])(?P<value>[^'\"\n]{6,})(?P=quote)",
-        rf"\$\{{{_NAME}:?-(?P<value>[^}}\s'\"]{{6,}})\}}",  # ${DB_PASSWORD:-...}
-        r"(?i)\b(?:PASSWORD|IDENTIFIED\s+BY)\s*=?\s*'(?P<value>[^'\n]{6,})'",  # in SQL
-        rf"(?<![\w-])--{_NAME}(?:=|[ \t]+)(?P<quote>['\"])(?P<value>[^'\"\n]{{6,}})(?P=quote)",
-        rf"(?<![\w-])--{_NAME}(?:=|[ \t]+){_ODD}(?P<value>[^\s'\"`-][^\s'\"`]{{5,}})",
-        r"(?i);\s*(?:password|pwd)\s*=\s*(?P<value>[^\s;'\"]{6,})",  # "Server=db;Password=..."
-        rf"(?i)\bpassword\b[*_]{{0,2}}\s*(?::|=|\bis\b)[*_]{{0,2}}\s*`{_ODD}(?P<value>[^`\s]{{6,}})`",  # in a document
-    )
-)
-NAME_WORD = re.compile(r"(?i)password|passwd|pwd|secret|api_?key|access_?key|token|identified")
-LOOK_BACK, LOOK_AHEAD = 60, 3000
-NOT_A_SECRET = re.compile(
-    r"(?i)[<>{}()\[\]]|%(?![0-9a-f]{2})|\$[\w{(]|^(?:change|replace|your|example|dummy|placeholder|test|sample|fake|none|null|true|false"
-    r"|required|optional|redacted|secret$|password$|pass$|token$|\*+|x+$|\.+$)"
-    r"|change[_-]?(?:me|this|it)|choose[_-]|replace[_-]|os\.|env\b"
-    r"|[_-]here$|^/"
-)
 HIDDEN = "[hidden]"
 LONGEST_LINE = 2000  # longer lines are never shown, so an odd file can't slow the masking down
 
 # Finding a secret has to be careful, or every report fills with false alarms. Hiding one has to be greedy.
 SENSITIVE_NAME = (
-    r"(?i:password|passwd|passphrase|passcode|secret|credential|\bcreds\b|authorization|identified[ \t]+by"
+    r"(?i:password|passwd|pass_?phrase|passcode|passwort|kennwort|mot_de_passe|contrase[nñ]a"
+    r"|secret|credential|\bcreds\b|authorization|identified[ \t]+by"
     r"|(?<!max_)(?<!num_)token(?!i[sz])|airflow_conn|\bdsn\b|conn(?:ection)?_?(?:str(?:ing)?|uri|url)\b"
-    r"|(?:api|access|account|private|fernet|encryption|signing|storage|shared|master|consumer|hmac|ssh)[ _.-]?key"
-    r"|[a-z]_?pwd|\bpwd(?=['\"\]]*[ \t]*[:=])|[a-z]_pw\b|\bpw(?=['\"\]]*[ \t]*[:=])|[a-z]_pass\b"
+    r"|(?:api|access|account|auth|private|fernet|encryption|signing|storage|shared|master|consumer|hmac|ssh)[ _.-]?key"
+    r"|[a-z]_?pwd|\bpwd(?=['\"\]]*[ \t]*[:=])|[a-z]_pw\b|\bpw\d?(?=['\"\]]*[ \t]*[:=])|[a-z]_pass\b"
+    r"|\bpin(?=['\"\]]*[ \t]*[:=])"
     r"|\b(?:db|pg|my|user|snow|sql|ftp|smtp|admin|root|key|store)pass\b"
     r"|\bpass(?=['\"]|\]|[ \t]*=)|(?-i:\bpass(?=:(?:\s|$)))|\bpw_|\bsalt(?=['\"\]]*[ \t]*[:=])"
     # Settings such as STRIPE_KEY, but not PRIMARY_KEY and other keys of a table.
@@ -64,7 +25,10 @@ SENSITIVE_NAME = (
 )
 NAMED = re.compile(SENSITIVE_NAME)
 # Every name above holds one of these, so text without them needs no slower search.
-CORES = ("pass", "pw", "secret", "cred", "author", "dent", "token", "conn", "dsn", "key", "salt", "_pat")
+CORES = (
+    "pass", "pw", "secret", "cred", "author", "dent", "token", "conn", "dsn", "key", "salt", "_pat", "wort", "contrase",
+    "pin=", "pin =", "pin:", "pin'", 'pin"',
+)  # fmt: skip
 # The only things ever shown after such a name: a reference or a fixed word, never the value itself. A placeholder
 # needs a password-like name too, as ${DB_PASSWORD} has, because a real password can look like {x7Kq}.
 REFERENCE_TEXT = (
@@ -134,6 +98,7 @@ CUT_SHORT = (
 # A second layer that doesn't depend on what stands around a secret: letters and digits mixed as a generated key mixes
 # them, once the everyday technical names that do the same are taken away. "commit 1a2b3c4" is the tool's own wording.
 MIXED_TOKEN = re.compile(r"(?<!commit )(?<![A-Za-z0-9])[A-Za-z0-9]{6,}(?![A-Za-z0-9])")
+WITH_SIGNS = re.compile(r"[^\s'\"`/]*[!@#$%^&*+~?|<>{}][^\s'\"`/]*")
 EVERYDAY_MIX = re.compile(
     r"(?i)s3a?|sha\d+|md5|base64|b64|utf\d+|u?int\d+|float\d+|decimal\d+|x86|amd64|arm64|h2|p\d\d|ec2|k8s|i18n|e2e|oauth2"
     r"|http2|psycopg2|log4j|db2|neo4j|mp[34]|gp[23]|iso8601|q[1-4]|fy\d+|v\d+|(?:19|20)\d\d|\d+(?:ms|[smhdkx]|[kmgt]b|th|st|nd|rd)\b"
@@ -153,50 +118,6 @@ class SecretValues(NamedTuple):
 NO_VALUES = SecretValues()
 
 
-def is_real_value(value: str) -> bool:
-    """Tell a likely secret from a placeholder, a variable or a description."""
-    return not NOT_A_SECRET.search(value) and " " not in value.strip()
-
-
-def find_secrets(text: str, *, settings_file: bool = False) -> list[tuple[int, str]]:
-    """Return (position, kind) for each likely secret. The value itself is never returned."""
-    return sorted({(start, kind) for start, _, kind in secret_places(text, settings_file=settings_file)})
-
-
-def secret_places(text: str, *, settings_file: bool = False) -> list[tuple[int, int, str]]:
-    """Return (start, end, kind) for each likely secret, from its name to the end of its value."""
-    found = []
-    for kind, pattern in SECRET_PATTERNS.items():
-        if not any(marker in text for marker in MARKERS[kind]) or (kind == "password in a URL" and "@" not in text):
-            continue
-        for match in pattern.finditer(text):
-            if "value" not in pattern.groupindex or is_real_value(match["value"]):
-                block = PRIVATE_KEY.match(text, match.start()) if kind == "private key" else None
-                found.append((match.start(), (block or match).end(), kind))
-    for start, end, value in named_values(text, settings_file=settings_file):
-        if is_real_value(value):
-            found.append((start, end, "password or key"))
-    return sorted(set(found))
-
-
-def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, int, str]]:
-    """Values given to a name such as DB_PASSWORD. Only looks near those words, which is quick on huge files."""
-    lowered = text.lower()
-    if not any(marker in lowered for marker in NAME_MARKERS):
-        return
-    for word in NAME_WORD.finditer(text):
-        line_start = text.rfind("\n", 0, word.start()) + 1
-        start = max(line_start, word.start() - LOOK_BACK)
-        nearby = text[start : word.end() + LOOK_AHEAD]
-        patterns = [QUOTED_SECRET, *GIVEN_DIRECTLY]
-        if settings_file and start == line_start:
-            patterns.append(PLAIN_SECRET)
-        for pattern in patterns:
-            match = pattern.search(nearby)
-            if match and match.start() <= word.start() - start:
-                yield start + match.start(), start + match.end(), match["value"]
-
-
 def names_a_secret(text: str) -> bool:
     lowered = text.casefold()
     return any(core in lowered for core in CORES) and NAMED.search(text) is not None
@@ -206,11 +127,15 @@ def looks_generated(token: str) -> bool:
     return re.search(r"[A-Za-z]\d+[A-Za-z]|\d[A-Za-z]+\d", EVERYDAY_MIX.sub("", token)) is not None
 
 
+def holds_generated(text: str) -> bool:
+    return any(looks_generated(token) for token in MIXED_TOKEN.findall(text))
+
+
 def looks_random(token: str) -> bool:
     """Tell a generated key from a name such as OrdersLoader2024, by how often its kind of character changes."""
     kinds = ["d" if c.isdigit() else "u" if c.isupper() else "l" for c in token if c.isalnum()]
     changes = sum(first != second for first, second in zip(kinds, kinds[1:], strict=False))
-    return len(token) >= 12 and len(set(kinds)) == 3 and changes > len(token) / 3
+    return len(token) >= 12 and len(set(kinds)) == 3 and changes > len(kinds) / 3
 
 
 @lru_cache(maxsize=2000)  # the same message often comes back for many places
@@ -291,6 +216,7 @@ def hide(text: str) -> tuple[str, list[str]]:
     text = ADDRESS.sub(cover_address, text)
     for pattern in (*OTHER_SECRETS, *SECRET_PATTERNS.values(), *CUT_SHORT):
         text = pattern.sub(cover, text)
+    text = WITH_SIGNS.sub(lambda match: cover(match) if holds_generated(match[0]) else match[0], text)
     text = MIXED_TOKEN.sub(lambda match: cover(match) if looks_generated(match[0]) else match[0], text)
     return text, values
 

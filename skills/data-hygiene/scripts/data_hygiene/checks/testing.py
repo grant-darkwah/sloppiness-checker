@@ -15,7 +15,7 @@ ENOUGH_FUNCTIONS = 5  # fewer than this is a short script, where one careful run
 MAKES_SAMPLES = re.compile(r"(?i)fake|mock|generat|sample|seed|simulat")
 TEST_FILE = re.compile(r"(?i)(?:^|/)(?:tests?|spec)/|(?:^|/)(?:test|check)_[^/]*$|_tests?\.\w+$")
 CHECKING_TOOLS = re.compile(r"\b(?:great_expectations|soda|pandera|pydeequ|chispa)\b")
-LOADS_DAGS = re.compile(r"DagBag|import_errors|\.test\(|airflow\s+dags\s+(?:list|test|report)|python3?\s+\S*dags/")
+LOADS_DAGS = re.compile(r"DagBag|import_errors|\.test\(|airflow\s+dags\s+(?:list|test|report)|python3?\s+\S*dags/|(?m:^\s*(?:from|import)\s+\S*dags?\b)|import_module|run_path|get_dag\(")
 SKIPS = re.compile(r"(?:^|\.)(?:skip|xfail)$|^(?:skip|skipTest)$")
 RUNS_CHECKS = re.compile(r"(?:^|\.)(?:run_checkpoint|validate|validate_expectation_suite)$|(?:checkpoint|validation\w*|validator)\.run$", re.I)
 ACTS_ON_RESULT = re.compile(r"\bsuccess\b|assert_no_checks|has_check_fails|has_checks_warn|get_exit_code|raise_on_|assert_success")
@@ -94,7 +94,7 @@ def dags_never_loaded_in_a_test(project: Project) -> Iterator[Finding]:
     places += [file for file in project.files if file.path.startswith(".github/") or file.name in ("Makefile", "justfile")]
     if dags and not any(LOADS_DAGS.search(file.text) for file in places):
         message = "No test loads the DAGs, so a mistake that stops them loading is only found in Airflow itself"
-        yield Finding("AIR-13", dags[0].path, 0, message, "", "certain")
+        yield Finding("AIR-13", dags[0].path, 0, message, "", "likely")
 
 
 def task_scopes(file: SourceFile) -> Iterator[tuple[str, ast.AST]]:

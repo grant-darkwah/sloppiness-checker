@@ -2,6 +2,7 @@
 
 import json
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -15,6 +16,7 @@ KINDS = {
 HEADER = re.compile(r"(?P<kind>\w+)\s+(?P<name>'(?:[^']|'')*'|[^\s=:]+)\s*(?:=\s*(?P<value>.*))?$")
 SETTING = re.compile(r"(?P<name>\w+)\s*(?:(?P<mark>[:=])\s*(?P<value>.*))?$")
 FENCE = "```"
+DEEPEST = 50  # a real model has about five levels
 # Folders beside the model that hold translations or somebody's scratch work.
 NOT_THE_MODEL = re.compile(r"/(?:cultures|perspectives|TMDLScripts|DAXQueries)/")
 IN_BIM = {f"{kind}s": kind for kind in KINDS} | {"hierarchies": "hierarchy"}
@@ -76,6 +78,8 @@ def read_tmdl(text: str) -> Part:
             notes.append(content.lstrip("/ "))
             continue
         level = level_of(line, unit)
+        if len(above) > DEEPEST:
+            raise ValueError("nested too deeply to be a real model")
         while above[-1][0] >= level:
             above.pop()
         parent_level, parent = above[-1]
@@ -130,13 +134,14 @@ def read_value(
 def read_bim(text: str) -> Part:
     """The older format, which is one JSON file."""
     top, position = Part("file", ""), 0
+    breaks = [match.start() for match in re.finditer("\n", text)]
 
     def convert(kind: str, item: dict) -> Part:
         nonlocal position
         name = str(item.get("name") or item.get("table") or "")
         found = text.find(json.dumps(name, ensure_ascii=False), position)
         position = found if found >= 0 else position
-        part = Part(kind, name, text.count("\n", 0, position) + 1, description=joined(item.get("description")))
+        part = Part(kind, name, bisect_left(breaks, position) + 1, description=joined(item.get("description")))
         part.value_line = part.line
         for key, value in item.items():
             if key in IN_BIM and isinstance(value, list):

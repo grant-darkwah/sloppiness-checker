@@ -111,6 +111,7 @@ def split_statements(path: str, text: str, first_line: int = 1, *, embedded: boo
         text = fill_templates(text)
     text = TOKEN.sub(lambda m: _blank(m) if m[0].lstrip().startswith("\\") else m[0], text)
     statements, start = [], 0
+    line, counted = first_line, 0
     ends = [match.start() for match in TOKEN.finditer(text) if match[0] == ";"] + [len(text)]
     for end in ends:
         piece = text[start:end]
@@ -118,7 +119,7 @@ def split_statements(path: str, text: str, first_line: int = 1, *, embedded: boo
         if code.strip():
             # Start at the first real word, so the line number skips leading comments.
             lead = len(code) - len(code.lstrip())
-            line = first_line + text.count("\n", 0, start + lead)
+            line, counted = line + text.count("\n", counted, start + lead), start + lead
             statements.append(Statement(path, line, piece[lead:], embedded))
         start = end + 1
     return statements

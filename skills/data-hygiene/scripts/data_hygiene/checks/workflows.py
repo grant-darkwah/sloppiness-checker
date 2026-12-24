@@ -15,31 +15,40 @@ MOVING = re.compile(r"(?i)^(?:main|master|head|dev|develop|latest|trunk)$")
 LOCKFILE = ".github/workflows/actions.lock"  # GitHub's own list of exact versions, which replaces fixing each one
 # Text that somebody outside the project can choose, such as the title of an issue or the name of a branch.
 FROM_OUTSIDE = re.compile(
-    r"\$\{\{[^}]*?\b(github\.head_ref|github\.event\.(?:"
+    r"\$\{\{[^}]{0,200}?\b(github\.head_ref|github\.event\.(?:"
     r"(?:issue|discussion|pull_request)\.(?:title|body)|(?:comment|review|review_comment)\.body"
     r"|pull_request\.head\.(?:ref|label|repo\.default_branch)|workflow_run\.(?:head_branch|display_title)"
-    r"|head_commit\.(?:message|author\.\w+)|commits\S*?\.(?:message|author\.\w+)|pages\S*?\.page_name))"
+    r"|head_commit\.(?:message|author\.\w+)|commits\S{0,40}?\.(?:message|author\.\w+)|pages\S{0,40}?\.page_name))"
 )
 THEIR_CODE = re.compile(r"github\.event\.pull_request\.head|github\.head_ref|refs/pull/|github\.event\.workflow_run\.head_")
 TESTS = re.compile(
-    r"(?i)\b(?:py\.?test|unittest|tox|nox|dbt\s+(?:\S+\s+)*?(?:build|test)|great_expectations|gx|soda|ruff|flake8|pylint|mypy"
+    r"(?i)\b(?:py\.?test|unittest|tox|nox|dbt\s+(?:\S{1,80}\s+){0,8}?(?:build|test)|great_expectations|gx|soda|ruff|flake8|pylint|mypy"
     r"|sqlfluff|tflint|terraform\s+validate|\w*(?:tests?|checks?|lint|verify|validate|ci))\b"
 )
 # Commands that run tests, and those that hide what they run, which get the benefit of the doubt.
 RUNS_TESTS = re.compile(
-    r"(?i)\b(?:py\.?test|unittest|tox|nox|dbt\s+(?:\S+\s+)*?(?:build|test)|\w*(?:tests?|checks?|verify|validate))\b"
+    r"(?i)\b(?:py\.?test|unittest|tox|nox|dbt\s+(?:\S{1,80}\s+){0,8}?(?:build|test)|\w*(?:tests?|checks?|verify|validate))\b"
     r"|\b(?:make|just|task|npm|yarn|invoke|hatch|poetry\s+run|uv\s+run|bash|sh|astro)\s|\./|\bdocker[\s-](?:compose|run)|\bpython3?\s"
+)
+ONLY_SETS_UP = re.compile(
+    r"(?i)\b(?:pip3?|pipx|uv|poetry|conda|mamba|npm|yarn|pnpm|apt(?:-get)?|brew)\s+(?:\S{1,80}\s+){0,4}?(?:install|add|sync|ci)\b"
+    r"|\b(?:ruff|black|isort|flake8|pylint|mypy|terraform|tflint|sqlfluff|yamllint|venv|py_compile|compileall)\b"
 )
 DEPLOYS_BY_NAME = re.compile(r"(?i)(?:^|[^a-z])(?:deploy(?:ment)?|release|publish|promote|prod(?:uction)?)(?:$|[^a-z])")
 DEPLOYS = re.compile(
-    r"(?i)\bterraform\s+(?:\S+\s+)*?apply\b|\bkubectl\s+(?:apply|rollout)\b|\baws\s+(?:s3\s+(?:sync|cp)|ecs\s+update|lambda\s+update"
-    r"|cloudformation\s+deploy|mwaa)|\bdocker\s+push\b|\bdbt\s+(?:\S+\s+)*?(?:build|run)\b[^\n]*(?:--target|-t)[ =]prod"
+    r"(?i)\bterraform\s+(?:\S{1,80}\s+){0,8}?apply\b|\bkubectl\s+(?:apply|rollout)\b|\baws\s+(?:s3\s+(?:sync|cp)|ecs\s+update|lambda\s+update"
+    r"|cloudformation\s+deploy|mwaa)|\bdocker\s+push\b|\bdbt\s+(?:\S{1,80}\s+){0,8}?(?:build|run)\b[^\n]{0,300}(?:--target|-t)[ =]prod"
     r"|\bdatabricks\s+bundle\s+deploy\b|\bgcloud\s+\S+\s+deploy\b"
 )
 NOT_LIVE = re.compile(r"(?i)(?:^|[^a-z])(?:staging|stage|dev|test|qa|preview|sandbox)(?:$|[^a-z])")
 DOCUMENTS = re.compile(r"(?i)\bpages\b|gh-pages|\bdocs?\b|documentation|mkdocs")
 # Saving nothing new and tidying code aren't checks, so it's fine to go on when they fail.
-NOT_A_CHECK = re.compile(r"(?i)\bgit\s+\w+|\b(?:fix|format|fmt)\b(?!.*--check)|--fix\b")
+NOT_A_CHECK = re.compile(
+    r"(?i)\bgit\s+\w+|\b(?:fix|format|fmt)\b(?!.*--check)|--fix\b"
+    r"|(?:^|&&|;|\|)\s*(?:sudo\s+)?(?:rm|mkdir|mv|cp|kill|pkill|killall|curl|echo|cat|sleep|docker\s+(?:rm|stop|kill|rmi|network|volume)"
+    r"|docker[\s-]compose\s+(?:\S{1,80}\s+){0,4}?down|kubectl\s+delete)\b[^|;&]*$"
+)
+SAVES_RESULTS = re.compile(r"(?i)upload|artifact|codecov|coverall|comment|summary|report|cache|notify|slack")
 HIDES_FAILURE = re.compile(r"\|\|\s*(?:true\b|:(?:\s|$)|exit\s+0\b|echo\b)")
 STORED_KEY = re.compile(
     r"(?i)^\s*(?P<name>aws[-_]access[-_]key[-_]id|credentials_json|creds|azure_credentials|google_credentials)\s*:\s*['\"]?\$\{\{\s*secrets\."
@@ -82,9 +91,16 @@ def runs_tests(project: Project) -> bool:
         content = read_yaml(project, file)
         if not jobs(content) or any("uses" in job for job in jobs(content).values()):
             return True
-        if any(RUNS_TESTS.search(f"{step.get('run') or ''}\n{step.get('uses') or ''}") for step in steps_of(content)):
+        if any(map(step_runs_tests, steps_of(content))):
             return True
     return False
+
+
+def step_runs_tests(step: Mapping) -> bool:
+    commands = re.split(r"\n|&&|\|\||;", str(step.get("run") or "").replace("\\\n", " "))
+    return RUNS_TESTS.search(str(step.get("uses") or "")) is not None or any(
+        RUNS_TESTS.search(command) and not ONLY_SETS_UP.search(command) for command in commands
+    )
 
 
 def explained(file: SourceFile, number: int) -> bool:
@@ -130,7 +146,8 @@ def too_much_access(project: Project) -> Iterator[Finding]:
                 message = "This workflow may change everything in the repository"
                 yield Finding("GHA-02", file.path, line, message, file.line(line).strip(), "certain", "high")
         open_jobs = [name for name, job in jobs(content).items() if "permissions" not in job]
-        if "permissions" not in content and open_jobs:
+        # A workflow that others call never gets more than its caller has.
+        if "permissions" not in content and open_jobs and triggers(content) != {"workflow_call"}:
             message = "Nothing says what this workflow may do, so it can get more access than it needs"
             yield Finding("GHA-02", file.path, line_with(file, "jobs:", 1), message, "jobs:")
 
@@ -199,7 +216,8 @@ def hidden_failures(project: Project) -> Iterator[Finding]:
             if job.get("continue-on-error") is True:
                 add(file, line_with(file, "continue-on-error", job.line), f"The job '{name}' counts as passed even when it fails")
             for step in entries(job, "steps"):
-                if step.get("continue-on-error") is True and TESTS.search(words_of(step)):
+                saves = SAVES_RESULTS.search(f"{step.get('uses') or ''} {step.get('name') or ''}")
+                if step.get("continue-on-error") is True and TESTS.search(words_of(step)) and not saves:
                     message = "This check counts as passed even when it fails"
                     add(file, line_with(file, "continue-on-error", step.line), message)
                 for command in str(step.get("run") or "").split("\n"):
@@ -227,7 +245,7 @@ def careless_deploys(project: Project) -> Iterator[Finding]:
     found = []
     # When pull requests are tested, the project can refuse to merge a failing one. That setting can't be seen here.
     tested_before = any(
-        "pull_request" in triggers(content) and RUNS_TESTS.search("\n".join(map(words_of, steps_of(content))))
+        "pull_request" in triggers(content) and any(map(step_runs_tests, steps_of(content)))
         for _, content in each_workflow(project)
     )
     for file, content in each_workflow(project):

@@ -3,7 +3,8 @@
 import json
 import re
 
-from .redact import HIDDEN, SENSITIVE_NAME, find_secrets, redact
+from .password_finder import find_secrets
+from .redact import HIDDEN, SENSITIVE_NAME, redact
 
 PASSWORD_IN_NAME = re.compile(rf"{SENSITIVE_NAME}[\w.-]{{0,20}}=")
 LOGIN_IN_NAME = re.compile(r":[^:@/\s]+@")

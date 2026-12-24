@@ -8,7 +8,7 @@ from ..model import Finding
 from ..project import Project, SourceFile
 from .registry import by_file, check
 
-FENCE = re.compile(r"^(?P<indent>\s*)(?P<marks>`{3,}|~{3,})(?P<kind>.*)$")
+FENCE = re.compile(r"^(?P<indent>\s*)(?P<marks>`{3,}(?=[^`]*$)|~{3,})(?P<kind>.*)$")
 
 
 def code_blocks(file: SourceFile) -> tuple[set[int], int]:
@@ -272,7 +272,7 @@ def repeated_paragraphs(project: Project) -> Iterator[Finding]:
     found = []
     for file in project.documents:
         seen: dict[str, int] = {}
-        earlier: list[tuple[int, set, list[str]]] = []
+        earlier: dict[tuple[str, ...], list[tuple[int, set]]] = {}  # the paragraphs that hold the same numbers
         for number, line in prose(file):
             text = re.sub(r"\W+", " ", line).strip().lower()[:160]
             if len(text) < 80 or line.strip().startswith("|"):
@@ -283,13 +283,13 @@ def repeated_paragraphs(project: Project) -> Iterator[Finding]:
             else:
                 words = re.findall(r"\w+", line.lower())
                 runs = {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
-                numbers = re.findall(r"\d+", line)
-                for first, others, their_numbers in earlier:
-                    # Lines that differ in a number are usually results, not copies.
-                    if numbers == their_numbers and len(runs & others) >= NEARLY_THE_SAME * len(runs | others):
+                # Lines that differ in a number are usually results, not copies.
+                alike = earlier.setdefault(tuple(re.findall(r"\d+", line)), [])
+                for first, others in alike:
+                    if len(runs & others) >= NEARLY_THE_SAME * len(runs | others):
                         message = f"This paragraph is almost the same as line {first}"
                         found.append(Finding("DOC-04", file.path, number, message, line.strip()[:90], "likely"))
                         break
-                earlier.append((number, runs, numbers))
+                alike.append((number, runs))
             seen.setdefault(text, number)
     yield from by_file(found)

@@ -3,16 +3,20 @@
 import csv
 import io
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from ..model import Finding, seal_of
+from ..password_finder import secret_places
 from ..project import Project, plain_line_ends
-from ..redact import secret_places
 from ..service_keys import MARKERS
 from .registry import by_file, check
 from .sql import PERSONAL
 
-SETTINGS = (".env", ".ini", ".cfg", ".conf", ".properties", ".yml", ".yaml", ".toml", ".example", ".sample")
+# Files where a value often has no quotes: settings, scripts, and tools' own files such as ~/.aws/credentials.
+SETTINGS = (
+    ".env", ".ini", ".cfg", ".conf", ".cnf", ".properties", ".yml", ".yaml", ".toml", ".example", ".sample", ".sh", ".bash",
+    ".tfvars", "Dockerfile", "Makefile", "/config", "/credentials",
+)  # fmt: skip
 EMAIL = re.compile(
     r"\b[\w.+-]+@(?!example\.|test\.|localhost)[\w-]+\.(?!invalid|example|test|local\b)[a-z]{2,}\b", re.I
 )
@@ -24,7 +28,7 @@ NOT_TEXT = [
     ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
 ]  # fmt: skip
 BEGINNINGS = "|".join(re.escape(marker) for markers in MARKERS.values() for marker in markers)
-MAY_BE_SECRET = re.compile(rf"(?i:pass|pwd|secret|key|token|identified)|{BEGINNINGS}")
+MAY_BE_SECRET = re.compile(rf"(?i:pass|pw|secret|key|token|identified|app_?id|wort|contrase)|{BEGINNINGS}")
 UNQUOTED = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
@@ -39,23 +43,34 @@ def secrets_in_files(project: Project) -> Iterator[Finding]:
 
 def search_files(project: Project) -> Iterator[Finding]:
     today = project.__dict__["_secrets_today"] = set()  # used to tell an old password from one that's still there
+    values = project.__dict__["_known_secrets"] = set()  # used to hide them wherever else they appear
     for file in [*project.files, *project.cells]:
-        text = file.text + ("\n" + file.outputs if file.cell else "")
-        for start, end, kind in secret_places(text, settings_file=file.path.endswith(SETTINGS)):
+        text = (file.whole or file.text) + ("\n" + file.outputs if file.cell else "")
+        seal = seals(text)
+        for start, end, kind, value in secret_places(text, settings_file=file.path.endswith(SETTINGS)):
             today.add((file.path, text[start:end].strip()))
+            values.add(value)
             line = min(text.count("\n", 0, start) + 1, len(file.lines) or 1)
             # Tests often hold made-up passwords, though a real one there is just as serious.
             confidence, risk = ("possible", "high") if file.is_test else ("likely", "")
             message = f"This looks like a real {kind}"
             yield Finding(
-                "GOV-01", file.label, line, message, "[hidden]", confidence, risk, seal=seal_of(whole_lines(text, start, end))
+                "GOV-01", file.label, line, message, "[hidden]", confidence, risk, seal=seal(start, end)
             )
 
 
-def whole_lines(text: str, start: int, end: int) -> str:
-    """The lines a password is on, from its name to the end of its value."""
-    last = text.find("\n", end)
-    return text[text.rfind("\n", 0, start) + 1 : last if last >= 0 else len(text)].strip()
+def seals(text: str) -> Callable[[int, int], str]:
+    """What a person confirms about a password: the lines it's on. A long line with many is only worked out once."""
+    known: dict[tuple[int, int], str] = {}
+
+    def seal(start: int, end: int) -> str:
+        last = text.find("\n", end)
+        lines = text.rfind("\n", 0, start) + 1, last if last >= 0 else len(text)
+        if lines not in known:
+            known[lines] = seal_of(text[slice(*lines)].strip())
+        return known[lines]
+
+    return seal
 
 
 @check("GOV-01")
@@ -83,7 +98,7 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
     older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and what it was
     for commit, path, text in added_text(log):
         if MAY_BE_SECRET.search(text):
-            for start, end, kind in secret_places(text, settings_file=path.endswith(SETTINGS)):
+            for start, end, kind, _ in secret_places(text, settings_file=path.endswith(SETTINGS)):
                 secret = text[start:end].strip()
                 if (path, secret) not in project.__dict__["_secrets_today"]:
                     older.setdefault((path, kind), (commit, set()))[1].add(secret)
@@ -276,6 +291,9 @@ def open_ports(project: Project) -> Iterator[Finding]:
     yield from by_file(found)
 
 
+ONLY_A_LINK = re.compile(r"//docs?\.|\braise\b|Error\(|(?i:\bsee:?\s+(?:also\s+)?['\"<(]?http://)")
+
+
 @check("GOV-12")
 def unencrypted_connections(project: Project) -> Iterator[Finding]:
     address = re.compile(rf"http://(?!{LOCAL}|[\w-]+[:/]|\$|\{{|www\.w3\.org|schemas?\.)[\w-]+\.[\w.-]+")
@@ -292,5 +310,5 @@ def unencrypted_connections(project: Project) -> Iterator[Finding]:
                     line.strip()[:90],
                     "certain",
                 )
-            elif address.search(line) and not re.search(r"//docs?\.|\braise\b|Error\(|(?i:\bsee\b)", line):  # only a link
+            elif address.search(line) and not ONLY_A_LINK.search(line):
                 yield Finding("GOV-12", file.label, number, "This address isn't encrypted", line.strip()[:90], "likely")

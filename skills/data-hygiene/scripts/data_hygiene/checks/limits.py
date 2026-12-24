@@ -21,7 +21,9 @@ EXTENDS = re.compile(r"(?m)^\s*extends:[ \t]*(?:([\w.-]+)|\n(?:\s+file:.*\n)?\s+
 
 
 def uses_spark(file: SourceFile) -> bool:
-    return re.search(r"\bpyspark\b|\bspark\.", file.text) is not None
+    if "_uses_spark" not in file.__dict__:  # asked again for every call in the file
+        file.__dict__["_uses_spark"] = re.search(r"\bpyspark\b|\bspark\.", file.text) is not None
+    return file.__dict__["_uses_spark"]
 
 
 @check("PERF-02")

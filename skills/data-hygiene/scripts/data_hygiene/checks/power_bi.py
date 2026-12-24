@@ -13,13 +13,15 @@ from .registry import by_file, check
 from .sql import MONEY
 
 # Text, quoted table names, column names and comments, where a slash isn't a division.
-NOT_FORMULA = re.compile(r"//[^\n]*|--[^\n]*|/\*.*?\*/|\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\[[^\]]*\]", re.S)
-GUARDED = re.compile(r"(?i)\bIF\s*\([^\n]*(?:=\s*0|<>\s*0|>\s*0|ISBLANK)|\bIFERROR\s*\(|\bISBLANK\s*\(")
+NOT_FORMULA = re.compile(r"//[^\n]*|--[^\n]*|/\*.{0,5000}?\*/|\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\[[^\]]{0,300}\]", re.S)
+GUARDED = re.compile(
+    r"(?i)\bIF\s*\(\s*NOT\b|\bIF\s*\([^\n]{0,300}?(?:=\s*0|<>\s*0|>\s*0|ISBLANK)|\bIFERROR\s*\(|\bISBLANK\s*\("
+)
 # Whole words, so that "Paid" and "Discount" aren't taken for an id or a count.
 LABEL = re.compile(
-    r"(?i:(?:^|[ _])(?:id|key|code|zip|postcode|year|month|week|quarter|phone|number|no)$"
+    r"(?i:(?:^|[ _])(?:id|key|code|zip|postcode|phone)$|^(?!.*(?:last|prior|previous|per)[ _])(?:\w+[ _])?(?:year|month|week|quarter|number|no)$"
     r"|^(?:year|month|week|quarter|day)(?:[ _]?(?:number|num|no|of[ _]\w+))?$)"
-    r"|(?<=[a-z])(?:Id|ID|Key|Code|Year)$"
+    r"|(?<=[a-z])(?:Id|ID|Key|Code|(?<!Last)(?<!Prior)(?<!Per)Year)$"
 )
 ADDED_UP = ("sum", "average")  # counting ids is fine
 A_RATE = re.compile(r"(?i:(?:^|[ _])rate|percent|pct|%|^discount$)|[a-z]Rate")  # not an amount of money
@@ -35,7 +37,11 @@ WRITTEN_SERVER = re.compile(
     r"\.(?:Databases?|Catalogs|DataSource))\s*\(\s*\"(?P<where>[^\"]+)\""
 )
 WRITTEN_PATH = re.compile(r"\b(?P<what>(?:File|Folder)\.(?:Contents|Files))\s*\(\s*\"(?P<where>[A-Za-z]:\\|\\\\|/)")
-GIVES_TEXT = re.compile(r"(?i)&|\b(?:FORMAT|CONCATENATEX?|SELECTEDVALUE|UNICHAR|USERPRINCIPALNAME|USERNAME)\s*\(|^\s*\"")
+# Text, and yes or no, need no number format.
+GIVES_TEXT = re.compile(
+    r"(?i)&|\b(?:FORMAT|CONCATENATEX?|SELECTEDVALUE|UNICHAR|USERPRINCIPALNAME|USERNAME)\s*\(|^\s*\""
+    r"|,\s*\"[^\"]*\"\s*[,)]|\b(?:TRUE|FALSE)\s*\(\s*\)|^\s*(?:NOT\b|IS[A-Z]+\s*\(|HASONE|CONTAINS)|^[^,\n]*[<>=][^,\n]*$"
+)
 
 
 def each(project: Project, *kinds: str) -> Iterator[tuple[SourceFile, Part]]:
