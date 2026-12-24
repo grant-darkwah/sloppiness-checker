@@ -1,6 +1,7 @@
 """Run every check on a project and collect the result."""
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -8,8 +9,9 @@ from pathlib import Path
 from . import sqltext, yamltext
 from .checks import covered_rules, run_checks
 from .model import RISKS, Finding, rules
-from .project import SUPPLIED_FOLDERS, Project
-from .redact import redact
+from .project import SUPPLIED_FOLDERS, Project, SourceFile
+from .redact import NO_VALUES, redact
+from .secret_lines import quote
 from .settings import Exemption, Settings
 
 NEEDS_SQL_PARSER = ("COR-07", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04")
@@ -57,10 +59,11 @@ def scan(
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
     unique = {(f.rule_id, f.path, f.line, f.message): f for f in raw}
-    files = {file.label: file for file in [*project.files, *project.cells]}
+    files, seen = {file.label: file for file in [*project.files, *project.cells]}, Counter()
     for finding in sorted(unique.values(), key=Finding.sort_key):
-        source = files[finding.path].line(finding.line) if finding.path in files else ""
-        safe = replace(finding, message=redact(finding.message, source), evidence=redact(finding.evidence, source))
+        safe = without_secrets(finding, files.get(finding.path))
+        seen[safe.fingerprint] += 1
+        safe = replace(safe, twin=seen[safe.fingerprint] - 1)
         exemption = next((item for item in settings.exemptions if item.covers(safe)), None)
         if exemption:
             result.accepted.append((safe, replace(exemption, reason=redact(exemption.reason))))
@@ -77,6 +80,13 @@ def scan(
         result.not_chosen = len(set(rules()) - chosen)
     result.git_problems = sorted(set(project.git_problems))
     return result
+
+
+def without_secrets(finding: Finding, file: SourceFile | None) -> Finding:
+    evidence = file.quote(finding.evidence, finding.line) if file else quote(finding.evidence)
+    return replace(
+        finding, message=redact(finding.message, file.secret_values if file else NO_VALUES), evidence=evidence
+    )
 
 
 def not_checked(failed: dict[str, str], packs: set[str]) -> dict[str, str]:

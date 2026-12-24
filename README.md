@@ -8,7 +8,7 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
 - **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. Use the scanner alone if you aren't allowed to share the code.
 
-Reports hide anything given to a password-like name, along with known kinds of key. That can't cover every secret, so read a report before you share it.
+A line that names a password, or looks like a login, is never quoted unless everything on it is known to be harmless. The report gives only its file and line number. No tool can recognise every secret, such as an ordinary word used as a password in a sentence, so read a report before you share it.
 
 ## Set up
 
@@ -54,10 +54,10 @@ Results are saved in `~/data-hygiene-reviews/`. When the real review comes back,
 To install the skill, or move it to another version, run this from here with a released version:
 
 ```bash
-tools/install.sh v0.4.1
+tools/install.sh v0.4.2
 ```
 
-It puts a separate copy of that version in `~/.local/share/data-hygiene`, with its own packages, and links Claude Code to it. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
+It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
 `trace` checks your project against the lab brief.
 

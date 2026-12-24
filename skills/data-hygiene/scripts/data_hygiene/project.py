@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from .redact import SecretValues
+from .secret_lines import hidden_lines, quote, secret_values
+
 MAX_TEXT_BYTES = 2_000_000
 GIT_TIMEOUT_SECONDS = 30
 SKIPPED_FOLDERS = {
@@ -76,6 +79,19 @@ class SourceFile:
     def line(self, number: int) -> str:
         return self.lines[number - 1] if 0 < number <= len(self.lines) else ""
 
+    @cached_property
+    def secret_lines(self) -> frozenset[int]:
+        """Lines that may hold a password, so they're never quoted."""
+        return hidden_lines(self.text)
+
+    @cached_property
+    def secret_values(self) -> SecretValues:
+        return secret_values(self.lines, self.secret_lines)
+
+    def quote(self, excerpt: str, line: int = 0) -> str:
+        """What a report may show of this excerpt from the file."""
+        return quote(excerpt, self.text, self.secret_lines, line, self.secret_values)
+
 
 @dataclass
 class Project:
@@ -111,7 +127,7 @@ class Project:
         # A repository's own settings can name programs for git to start, so those settings are turned off.
         settings = ("core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false")
         command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
-        environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+        environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
         try:
             result = subprocess.run(
                 command, cwd=self.root, env=environment, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
@@ -189,6 +205,15 @@ class Project:
                 self.cells.append(SourceFile(path, source, cell=number, outputs=outputs))
         except (ValueError, KeyError, TypeError, AttributeError):
             self.unread.append(path)
+
+    @cached_property
+    def secret_values(self) -> SecretValues:
+        """Every value in the project that could be a password, to hide in what a reviewer writes."""
+        known = [file.secret_values for file in [*self.files, *self.cells]]
+        known += [secret_values(cell.outputs.splitlines(), hidden_lines(cell.outputs)) for cell in self.cells]
+        return SecretValues(
+            frozenset().union(*(item.unusual for item in known)), frozenset().union(*(item.ordinary for item in known))
+        )
 
     # -- views used by the checks --------------------------------------------
 

@@ -5,6 +5,7 @@ import json
 import random
 import string
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -18,6 +19,7 @@ from data_hygiene.cli import main
 from data_hygiene.model import Finding
 from data_hygiene.redact import HIDDEN, redact
 from data_hygiene.report import FORMATS
+from data_hygiene.secret_lines import hidden_lines, may_hold_secret, quote, secret_values
 
 # Values that look like variables, calls or sentences, which 0.4.0 took for harmless and printed.
 ODD_VALUES = {
@@ -97,10 +99,14 @@ class Hiding(unittest.TestCase):
         self.assertNotIn(FAKE_VALUE, redact(f'pass\x00word = "{FAKE_VALUE}"'))
 
     def test_a_piece_of_a_secret_is_hidden_when_its_line_is_known(self):
-        line = f'password = "{FAKE_VALUE}"'
-        for piece in (FAKE_VALUE, f'"{FAKE_VALUE}"', FAKE_VALUE[:8], f"uses {FAKE_VALUE} twice"):
+        text = f'total = 1\npassword = "{FAKE_VALUE}"\n'
+        hidden = hidden_lines(text)
+        values = secret_values(text.splitlines(), hidden)
+        for piece in (FAKE_VALUE, f'"{FAKE_VALUE}"', FAKE_VALUE[:8], f'total = 1 password = "{FAKE_VALUE[:6]}'):
             with self.subTest(piece=piece):
-                self.assertNotIn(FAKE_VALUE[:8], redact(piece, source=line))
+                self.assertEqual(quote(piece, text, hidden, 1, values), HIDDEN)
+        self.assertEqual(quote("total = 1", text, hidden, 1, values), "total = 1")
+        self.assertNotIn(FAKE_VALUE, redact(f"It uses {FAKE_VALUE} twice", values))
 
     def test_random_passwords(self):
         pick = random.Random(7)  # noqa: S311 - the same made-up passwords on every run
@@ -111,6 +117,7 @@ class Hiding(unittest.TestCase):
             cut = line[: line.index(value) + pick.randint(6, len(value))]
             for text in (line, cut):
                 with self.subTest(number=number):
+                    self.assertEqual(quote(text), HIDDEN)
                     self.assertNotIn(value[:6], redact(text))
 
     def test_hiding_twice_changes_nothing_more(self):
@@ -128,14 +135,41 @@ class StillReadable(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text), text)
 
-    def test_the_rest_of_the_line_is_kept_where_that_is_safe(self):
-        shown = redact(f'connect(password="{FAKE_VALUE}", sslmode="disable")  # TODO: move')
-        self.assertIn('sslmode="disable")  # TODO: move', shown)
+    def test_harmless_lines_that_name_a_password_can_be_quoted(self):
+        for line in ('password = os.environ["DB_PASSWORD"]', "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}", "DB_PASSWORD=", "def get_token(user):",
+                     "from auth import get_token", "    password VARCHAR(255) NOT NULL,", "The password is stored outside the project", "conn = connect(password=settings.db_password)",
+                     "No secret is kept outside `.env`", "max_tokens: int", "This project's passwords are never committed"):  # fmt: skip
+            with self.subTest(line=line):
+                self.assertFalse(may_hold_secret(line))
+
+    def test_lines_with_nothing_to_do_with_a_password_can_be_quoted(self):
+        for line in ("SELECT id, total FROM orders WHERE total > 10", 'image: "postgres:16"', "- '5432:5432'", 'df = spark.read.csv("data/orders.csv")', "docker run -p 8080:80 app",
+                     'requests.get("https://api.example.com/v1/orders")', "rm -rf $R", "abfss://raw@account.dfs.core.windows.net/orders", 'connect("orders.db")', "tests pass"):  # fmt: skip
+            with self.subTest(line=line):
+                self.assertFalse(may_hold_secret(line))
+                self.assertEqual(redact(line), line)
+
+    def test_a_common_word_used_as_a_password_stays_readable_elsewhere(self):
+        text = "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres\n"
+        values = secret_values(text.splitlines(), hidden_lines(text))
+        self.assertEqual(redact("The postgres image has no exact version", values), "The postgres image has no exact version")
+        self.assertNotIn("postgres", redact("The password postgres is committed", values))
+        self.assertEqual(quote("image: postgres:16", text, hidden_lines(text), 3, values), "image: postgres:16")
+
+    def test_the_tools_own_messages_are_left_alone(self):
+        for text in ("The link goes to 'docs/secrets.md', which isn't in the project", "This looks like a real password or key", "The .env file is committed to git",
+                     "This looks like a real password in a URL in the git history (commit 1a2b3c4)"):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), text)
 
     def test_a_very_long_line_is_quick(self):
-        for text in ("password" * 20_000, "token=" * 20_000, "'" * 100_000, "://a:" * 20_000, "secret " * 20_000):
+        for text in ("password" * 20_000, "token=" * 20_000, "'" * 100_000, "://a:" * 20_000, "secret " * 20_000, "curl -u" + "=" * 100_000,
+                     "://a:bbb" * 20_000 + "'", "\n".join(["curl -u" + "=" * 4_900, "://a:bbb" * 600, "password " * 500, "-u a" * 1_200] * 5)):  # fmt: skip
             with self.subTest(text=text[:10]):
+                started = time.monotonic()
                 redact(text)
+                hidden_lines(text)
+                self.assertLess(time.monotonic() - started, 5)
 
 
 class Reports(unittest.TestCase):
@@ -177,8 +211,8 @@ class Reports(unittest.TestCase):
             answers = Path(elsewhere) / "review.json"
             run("checklist", folder, "--output", answers)
             content = json.loads(answers.read_text(encoding="utf-8"))
-            for quote in (FAKE_VALUE, f'"{FAKE_VALUE}"', f'password = "{FAKE_VALUE}"'):
-                content["extra_findings"].append({"rule": "GOV-01", "path": "a.py", "line": 2, "quote": quote, "message": f"{FAKE_VALUE} is saved here"})
+            for quoted in (FAKE_VALUE, f'"{FAKE_VALUE}"', f'password = "{FAKE_VALUE}"'):
+                content["extra_findings"].append({"rule": "GOV-01", "path": "a.py", "line": 2, "quote": quoted, "message": f"{FAKE_VALUE} is saved here"})
             content["scan_findings"].append({"verdict": f"password={FAKE_VALUE}", "rule": "GOV-01", "place": f"password={FAKE_VALUE}"})
             answers.write_text(json.dumps(content), encoding="utf-8")
             for form in ("json", "markdown"):

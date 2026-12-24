@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "skills/data-hygiene/scripts"))
 from data_hygiene.grading import WEIGHTS, grade  # noqa: E402 - needs the path above
 from data_hygiene.model import CATEGORIES, RISKS, Finding, rules, rules_in  # noqa: E402
 from data_hygiene.project import SUPPLIED_FOLDERS, Project, SourceFile  # noqa: E402
-from data_hygiene.redact import HIDDEN, find_secrets, redact  # noqa: E402
+from data_hygiene.redact import HIDDEN, redact  # noqa: E402
 from data_hygiene.report import HEADINGS, as_markdown, grouped, limits  # noqa: E402
 from data_hygiene.scanner import Result, scan  # noqa: E402
 from data_hygiene.settings import Settings, SettingsError, load_settings  # noqa: E402
@@ -21,7 +21,6 @@ LINES_AROUND = 3
 LONGEST_LINE = 240
 MOST_PLACES = 50
 MEMORY_LIMIT = 3 * 1024**3
-SETTINGS_FILES = (".ini", ".cfg", ".conf", ".properties", ".yml", ".yaml", ".toml", ".example", ".sample")
 
 
 def limit_memory() -> None:
@@ -37,19 +36,15 @@ def limit_memory() -> None:
 def code_around(finding: Finding, files: dict[str, SourceFile]) -> list[dict]:
     """The lines near a problem, with anything secret hidden."""
     file = files.get(finding.path)
-    if file is None or not finding.line or finding.evidence == HIDDEN or "PRIVATE KEY" in file.text:
+    if file is None or not finding.line or finding.rule_id == "GOV-01":
         return []
-    secret_lines = {
-        file.line_of(position)
-        for position, _ in find_secrets(file.text, settings_file=file.path.endswith(SETTINGS_FILES))
-    }
     first, last = max(1, finding.line - LINES_AROUND), min(len(file.lines), finding.line + LINES_AROUND)
     return [
         {
             "number": number,
             "text": HIDDEN
-            if number in secret_lines
-            else redact(file.line(number).replace("\t", "    "))[:LONGEST_LINE],
+            if number in file.secret_lines
+            else redact(file.line(number).replace("\t", "    "), file.secret_values)[:LONGEST_LINE],
             "flagged": number == finding.line,
         }
         for number in range(first, last + 1)

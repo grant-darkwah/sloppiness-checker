@@ -5,7 +5,7 @@ Usage: python tools/baseline.py [--save]
 
 inbox/baseline/projects.json names each project's folder and the commit that was reviewed. Each is scanned in a
 temporary copy, all at the same time, so the projects themselves are never touched. --save keeps today's reports
-to compare with later.
+to compare with later. The exit code is 1 when findings came or went, and 2 when there's nothing to compare with.
 """
 
 import argparse
@@ -41,8 +41,12 @@ def marks(report: dict) -> Counter:
     return Counter((f["rule"], f["path"], f["line"], f["risk"]) for f in report["findings"])
 
 
-def wording(report: dict) -> set[tuple[str, str, str, str]]:
-    return {(f["rule"], f"{f['path']}:{f['line']}", f["message"], f["evidence"]) for f in report["findings"]}
+def wording(report: dict) -> set[tuple[str, ...]]:
+    """What a reader sees of each finding, to notice when only the wording or the confidence changed."""
+    return {
+        (f["rule"], f["path"], str(f["line"]), f["risk"], f["confidence"], f["message"], f["evidence"])
+        for f in report["findings"]
+    }
 
 
 def main() -> int:
@@ -50,6 +54,10 @@ def main() -> int:
     parser.add_argument("--save", action="store_true", help="keep today's reports to compare with later")
     options = parser.parse_args()
     projects = json.loads((FOLDER / "projects.json").read_text(encoding="utf-8"))
+    missing = [name for name in projects if not (FOLDER / f"{name}.json").is_file()]
+    if missing and not options.save:
+        print(f"Nothing is saved yet for {', '.join(missing)}. Run this with --save first.", file=sys.stderr)
+        return 2
     changed = False
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
@@ -66,13 +74,15 @@ def main() -> int:
             before = marks(json.loads(saved.read_text(encoding="utf-8")))
             new, gone = today - before, before - today
             changed = changed or bool(new or gone)
-            reworded = wording(json.loads(text)) - wording(json.loads(saved.read_text(encoding="utf-8")))
+            added = {(rule, path, str(line), risk) for rule, path, line, risk in new}
+            changes = wording(json.loads(text)) - wording(json.loads(saved.read_text(encoding="utf-8")))
+            reworded = [item for item in sorted(changes) if item[:4] not in added]
             print(f"  {new.total()} new, {gone.total()} gone, {len(reworded)} reworded")
             for sign, items in (("+", new), ("-", gone)):
                 for rule, path, line, risk in sorted(items):
                     print(f"  {sign} {rule} {path}:{line} ({risk})")
-            for rule, place, message, evidence in sorted(reworded):
-                print(f"  ~ {rule} {place}: {message} | {evidence}")
+            for rule, path, line, _, confidence, message, evidence in reworded:
+                print(f"  ~ {rule} {path}:{line} ({confidence}): {message} | {evidence}")
         reports = [f"{name}={work / name}.json" for name in projects]
         measured = subprocess.run(
             [sys.executable, str(ROOT / "tools/measure.py"), str(KNOWN), *reports],
