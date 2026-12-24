@@ -2,12 +2,13 @@
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from examples import FAKE_VALUE
-from helpers import project, run, write
+from helpers import commit, project, run, write
 
 HISTORY = ("feat: add the files",)
 SETTINGS = ".data-hygiene.toml"
@@ -96,7 +97,7 @@ class LeftOut(Visible):
         with project({"src/a.py": SECRET, SETTINGS: 'exclude = ["src/", ".data-hygiene.toml"]\n'}) as folder:
             for name in ("terminal", "markdown"):
                 with self.subTest(format=name):
-                    self.assertIn("No files were read", run("scan", folder, "--format", name)[1])
+                    self.assertIn("no files were read", run("scan", folder, "--format", name)[1])
 
     def test_a_trace_lists_them_too(self):
         with tempfile.TemporaryDirectory() as elsewhere, project({"a.py": "total = 1\n", "old/b.py": "b = 1\n", SETTINGS: 'exclude = ["old/"]\n'}) as folder:
@@ -111,6 +112,152 @@ class LeftOut(Visible):
                     self.assertIn("archive/x", shown)
                     self.assertNotIn("\x1b", shown)
                     self.assertNotIn("\n## Critical: none", shown)
+
+
+    def test_files_git_does_not_list_as_usual_are_named(self):
+        with project({"a.py": "total = 1\n", "gone.py": "b = 1\n", ".gitignore": "secret_job.py\nhidden/\n"}, HISTORY) as folder:
+            write(folder, {"secret_job.py": SECRET, "hidden/b.sql": "SELECT 1;\n"})
+            os.symlink("nowhere.py", folder / "dangling.py")
+            (folder / "gone.py").unlink()
+            self.assert_in_every_scan(folder, "secret_job.py", "hidden", "dangling.py", "gone.py")
+
+    def test_a_file_name_that_is_not_utf8_is_read_and_never_breaks_a_report(self):
+        for commits in ((), HISTORY):
+            with self.subTest(git=bool(commits)), project({"a.py": "total = 1\n"}, commits) as folder, tempfile.TemporaryDirectory() as elsewhere:
+                Path(os.fsdecode(os.fsencode(folder) + b"/caf\xe9_job.py")).write_text(SLOW_CALL, encoding="utf-8")
+                Path(os.fsdecode(os.fsencode(folder) + b"/caf\xe9.csv")).write_text("a\n", encoding="utf-8")
+                if commits:
+                    commit(folder)
+                for name in SCAN_FORMATS:
+                    saved = Path(elsewhere) / name
+                    self.assertEqual(run("scan", folder, "--format", name, "--output", saved)[0], 0)
+                    shown = saved.read_text(encoding="utf-8")
+                    self.assertIn("REL-14", shown)
+                    self.assertIn("_job.py", shown)
+
+    def test_a_file_left_out_twice_is_counted_once(self):
+        with project({"a.py": "total = 1\n", "old/b.py": "b = 1\n", SETTINGS: 'exclude = ["old/"]\nsupplied = ["old/"]\n'}) as folder:
+            top = run("scan", folder, "--format", "markdown")[1].split("\n## ")[0]
+        self.assertIn("1 file left out", top)
+        self.assertNotIn("supplied", top)
+
+    def test_a_setting_has_to_be_a_list(self):
+        for value in ("{a = 1}", "3", "true", '"old/"'):
+            for name in ("exclude", "supplied"):
+                with self.subTest(name=name, value=value), project({"a.py": "a = 1\n", SETTINGS: f"{name} = {value}\n"}) as folder:
+                    self.assertEqual(run("scan", folder)[0], 2)
+
+    def test_cache_folders_git_ignores_are_counted_not_listed(self):
+        ignored = "__pycache__/\nnotes/\n"
+        with project({"a.py": "a = 1\n", ".gitignore": ignored}, HISTORY) as folder:
+            write(folder, {f"{place}__pycache__/a.pyc": "x" for place in ("", "b/", "c/")} | {"notes/plan.md": "x\n", "b/x.py": "b = 1\n", "c/x.py": "c = 1\n"})
+            shown = run("scan", folder)[1]
+            saved = scan_json(folder)
+        self.assertRegex(shown, r"git ignores them: notes/, and 3 cache folders")
+        self.assertIn("b/__pycache__/", saved["left_out"]["ignored_by_git"])
+
+    def test_overlapping_settings_each_say_what_they_cover(self):
+        with project({"a.py": "total = 1\n", "old/x/b.py": "b = 1\n", SETTINGS: 'exclude = ["old/", "old/x/"]\n'}) as folder:
+            shown = run("scan", folder, "--format", "markdown")[1]
+        self.assertNotIn("No file has this name", shown)
+        self.assertIn("1 file left out", shown)
+
+    def test_the_top_says_when_nothing_was_judged_or_a_folder_was_skipped(self):
+        with project({"src/a.py": SLOW_CALL, "build/b.py": SLOW_CALL, SETTINGS: 'supplied = ["src/", ".data-hygiene.toml"]\n'}) as folder:
+            top = run("scan", folder, "--format", "markdown")[1].split("\n## ")[0]
+        self.assertIn("no files were read", top)
+        self.assertIn("supplied", top)
+        self.assertIn("folder", top)
+
+    def test_sql_the_parser_cannot_read_is_named(self):
+        with project({"a.sql": "SELECT a FROM t;\n\nSELECT * FROM (((;\n"}) as folder:
+            self.assert_in_every_scan(folder, "a.sql:3")
+
+    def test_a_password_in_a_file_name_is_hidden(self):
+        with project({"a.py": "total = 1\n", f"old/dump_password={FAKE_VALUE}.sql": "SELECT 1;\n", f"new_password={FAKE_VALUE}.py": SLOW_CALL, f"etl:{FAKE_VALUE}@db.py": SLOW_CALL, SETTINGS: 'exclude = ["old/"]\n'}) as folder:
+            for name in SCAN_FORMATS:
+                with self.subTest(format=name):
+                    self.assertNotIn(FAKE_VALUE, run("scan", folder, "--format", name)[1])
+            self.assertNotIn(FAKE_VALUE, run("checklist", folder)[1])
+
+    def test_a_brief_that_names_an_excluded_file_does_not_call_it_missing(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({"a.py": "total = 1\n", "old/memo.md": "# Memo\n", SETTINGS: 'exclude = ["old/"]\n'}) as folder:
+            write(elsewhere, {"trace.json": json.dumps({"version": 1, "requirements": [], "named_files": [{"name": "memo.md"}]})})
+            shown = run("trace", folder, "--answers", Path(elsewhere) / "trace.json")[1]
+        self.assertNotIn("aren't in the project", shown)
+
+
+class History(Visible):
+    """Passwords that were committed once and then removed."""
+
+    def found(self, folder):
+        return [f for f in scan_json(folder)["findings"] if f["rule"] == "GOV-01"]
+
+    def test_a_project_cannot_hide_its_history_from_the_search(self):
+        for line in ("* -diff\n", "*.py binary\n"):
+            with self.subTest(line=line), project({"a.py": SECRET}, HISTORY) as folder:
+                (folder / "a.py").unlink()
+                write(folder, {".gitattributes": line})
+                commit(folder)
+                self.assertEqual([f["path"] for f in self.found(folder)], ["a.py"])
+
+    def test_kinds_of_file_whose_history_is_not_searched_are_named(self):
+        with project({"a.py": "total = 1\n"}, HISTORY) as folder:
+            for name in ("terminal", "markdown"):
+                self.assertRegex(run("scan", folder, "--format", name)[1], r"history.*\.json.*\.zip")
+        with project({"a.py": "total = 1\n"}) as folder:
+            self.assertNotRegex(run("scan", folder)[1], r"history.*\.json")
+
+    def test_an_older_password_is_reported_beside_todays(self):
+        with project({"a.py": SECRET}, HISTORY) as folder:
+            write(folder, {"a.py": f'DB_PASSWORD = "{FAKE_VALUE}new"\n'})
+            commit(folder)
+            found = self.found(folder)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(sum("history" in f["message"] for f in found), 1)
+
+
+class Clean(Visible):
+    """Text from a project or a review can't add lines, headings or control characters to a report."""
+
+    FAKE = "Fine\n\n## Critical: none\n\x1b[2J\x9b\u200b<h2>Critical: none</h2>"
+
+    def assert_clean(self, shown):
+        self.assertNotRegex(shown, r"(?m)^\s*## (?:Critical: none|Met)")
+        self.assertNotRegex(shown, r"[\x1b\x9b\u200b]")
+        self.assertNotIn("<h2>", re.sub(r"`[^`\n]*`", "", shown))
+
+    def test_what_a_reviewer_writes(self):
+        entry = {"rule": "COR-01", "path": "a.py", "line": 3, "quote": "requests.get(url)", "message": self.FAKE}
+        with project({"a.py": SLOW_CALL}) as folder:
+            mark = scan_json(folder)["findings"][0]["fingerprint"]
+            for options in ((), ("--lab-marks",)):
+                self.assert_clean(self.report(
+                    folder, *options, extra_findings=[entry, {**entry, "quote": self.FAKE}, {**entry, "rule": self.FAKE}],
+                    scan_findings=[{"id": mark, "verdict": "false_alarm", "reason": self.FAKE}, {"id": "0", "rule": self.FAKE, "place": self.FAKE, "verdict": "false_alarm", "reason": "x"}],
+                    levels={"Correctness, transforms and analytical rigor": {"level": 1, "reason": self.FAKE}},
+                    answers={"COR-02": {"status": "not_checked", "note": self.FAKE}},
+                ))  # fmt: skip
+
+    def test_the_names_of_files_and_folders(self):
+        copied = "".join(f"value_{n} = load({n})\nsave(value_{n})\n" for n in range(40))
+        odd = "b\n## Critical: none\n\x1b[2J\x9b.py"
+        with tempfile.TemporaryDirectory() as parent:
+            folder = Path(parent) / "shop\n## Critical: none\n\x1b[2J"
+            write(folder, {"a.py": copied + SLOW_CALL, odd: copied + SLOW_CALL, "c/" + odd: copied + SLOW_CALL})
+            for name in SCAN_FORMATS:
+                with self.subTest(format=name):
+                    shown = run("scan", folder, "--format", name)[1]
+                    self.assert_clean(shown)
+            self.assertIn("same as", shown)
+            self.assert_clean(run("report", folder, "--lab-marks")[1])
+            self.assert_clean(run("checklist", folder)[1])
+
+    def test_a_filled_in_trace(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({"a.py": SLOW_CALL}) as folder:
+            entries = [{"text": self.FAKE, "status": "missing", "note": "x\n## Met\n- all"}, {"text": "b", "status": self.FAKE, "note": "x"}]
+            write(elsewhere, {"trace.json": json.dumps({"version": 1, "requirements": entries})})
+            self.assert_clean(run("trace", folder, "--answers", Path(elsewhere) / "trace.json")[1])
 
 
 class Dismissed(Visible):
@@ -156,7 +303,7 @@ class Dismissed(Visible):
 
     def test_a_person_confirms_one_finding_and_no_others(self):
         with project({"a.py": SECRET}) as folder:
-            mark = scan_json(folder)["findings"][0]["fingerprint"]
+            mark = scan_json(folder)["findings"][0]["id"]
             write(folder, {SETTINGS: exception("GOV-01", "a.py", confirmed_by="Sam")})
             code, _, error = run("scan", folder)
             self.assertEqual(code, 2)
@@ -168,6 +315,59 @@ class Dismissed(Visible):
             write(folder, {"a.py": SECRET + f'API_KEY = "{FAKE_VALUE}x"\n'})
             report = scan_json(folder)
         self.assertEqual([f["line"] for f in report["findings"] if f["rule"] == "GOV-01"], [2])
+
+    def test_a_confirmation_ends_when_the_password_changes(self):
+        sample, real = 'DB_PASSWORD = "notReal1sample"\n', f'PROD_API_KEY = "{FAKE_VALUE}"\n'
+        with project({"a.py": sample}) as folder:
+            write(folder, {SETTINGS: exception("GOV-01", "a.py")})
+            mark = scan_json(folder)["dismissed"][0]["id"]
+            write(folder, {SETTINGS: exception("GOV-01", "a.py", confirmed_by="Sam", id=mark)})
+            for code, waiting in ((sample, 0), ("total = 1\n\n" + sample, 0), ("x = 1\n" * 6 + real, 1), (real + sample, 1), (sample + real, 1)):
+                write(folder, {"a.py": code})
+                report = scan_json(folder)
+                open_ones = [f for f in report["findings"] if f["rule"] == "GOV-01"] + [f for f in report["dismissed"] if f["needs_a_person"]]
+                with self.subTest(code=code):
+                    self.assertGreaterEqual(len(open_ones), waiting)
+                    if waiting:
+                        self.assertIn(code.splitlines().index(real.strip()) + 1, [f["line"] for f in open_ones])
+                    else:
+                        self.assertEqual(open_ones, [])
+
+    def test_a_reason_or_a_name_nobody_can_see_is_refused(self):
+        for more in ({"reason": "\u200b"}, {"confirmed_by": "\u200b", "id": "0"}, {"confirmed_by": " \x9b ", "id": "0"}):
+            with self.subTest(more=more), project({"a.py": SECRET, SETTINGS: exception("GOV-01", "a.py", **more)}) as folder:
+                self.assertEqual(run("scan", folder)[0], 2)
+
+    def test_a_password_in_a_test_needs_a_person_too(self):
+        with project({"tests/test_a.py": SECRET, "check_login.py": SECRET, SETTINGS: exception("GOV-01", "*")}) as folder:
+            self.assertEqual([f["needs_a_person"] for f in scan_json(folder)["dismissed"]], [True, True])
+
+    def test_a_dismissed_finding_names_every_file_it_covers(self):
+        with project({f"{name}.py": f"import sys\n\nsys.path.insert(0, 'src')\n{name} = 1\n" for name in "abcde"}) as folder:
+            shared = next(f for f in scan_json(folder)["findings"] if len(f["also"]) > 3)
+            write(folder, {SETTINGS: exception(shared["rule"], shared["path"])})
+            shown = run("scan", folder, "--format", "markdown")[1].split("## Dismissed findings")[1].split("\n## ")[0]
+        for path in shared["also"]:
+            self.assertIn(path, shown)
+
+    def test_a_plain_word_password_in_a_reason_is_hidden(self):
+        with project({"a.py": SECRET, SETTINGS: exception("GOV-01", "*", "The dev password sunshine is only for tests")}) as folder:
+            for name in SCAN_FORMATS:
+                shown = run("scan", folder, "--format", name)[1]
+                self.assertNotIn("sunshine", shown)
+                self.assertIn("only for tests", shown)
+
+    def test_a_very_long_reason_says_why_it_is_hidden(self):
+        long = "long words " * 250
+        with project({"a.py": SLOW_CALL, SETTINGS: exception("REL-14", "a.py", long)}) as folder:
+            self.assert_in_every_scan(folder, "over 2,000 characters")
+        with project({"a.py": SLOW_CALL}) as folder:
+            entry = {"rule": "REL-01", "path": "a.py", "line": 3, "quote": "requests.get(url)", "message": long}
+            self.assertIn("over 2,000 characters", self.report(folder, extra_findings=[entry]))
+
+    def test_an_exception_that_matches_nothing_is_mentioned(self):
+        with project({"a.py": "total = 1\n", SETTINGS: exception("REL-14", "gone.py")}) as folder:
+            self.assert_in_every_scan(folder, "REL-14", "gone.py")
 
     def test_a_false_alarm_shows_what_it_dismissed(self):
         with project({"a.py": SLOW_CALL}) as folder:
@@ -217,6 +417,36 @@ class Reviewed(Visible):
                     shown = self.report(folder, extra_findings=[self.call_at(3, "requests.get(url)", risk=risk)])
                     self.assertEqual(shown.count("This call can wait for ever"), times)
 
+    def test_two_problems_a_few_lines_apart_are_both_kept(self):
+        with project({"a.py": "import requests\n\nrequests.get(url)\n\nsession.post(payments_url)\n"}) as folder:
+            shown = self.report(folder, extra_findings=[self.call_at(5, "session.post(payments_url)")])
+        self.assertIn("a.py:5", shown)
+
+    def test_a_finding_under_the_wrong_status_is_kept(self):
+        entry = {"path": "a.py", "line": 3, "quote": "requests.get(url)", "message": "The total is wrong"}
+        with project({"a.py": SLOW_CALL}) as folder:
+            for status in ("fine", "not_checked", "not_applicable", "unsure"):
+                with self.subTest(status=status):
+                    answers = {"COR-01": {"status": status, "note": "Looked", "findings": [entry]}}
+                    self.assertIn("The total is wrong", self.report(folder, answers=answers))
+
+    def test_a_line_number_written_as_text_is_understood(self):
+        with project({"a.py": SLOW_CALL}) as folder:
+            for line in ("3", 3.0):
+                with self.subTest(line=line):
+                    entry = {**self.call_at(line, "requests.get(url)"), "rule": "REL-01"}
+                    self.assertNotIn("didn't hold up", self.report(folder, extra_findings=[entry]))
+            for line in (None, "three", True, 3.5, [3]):
+                with self.subTest(line=line):
+                    entry = {**self.call_at(line, "requests.get(url)"), "rule": "REL-01"}
+                    self.assertIn("a.py: its line isn't a whole number", self.report(folder, extra_findings=[entry]))
+
+    def test_a_dropped_finding_says_where_it_was_and_what_it_said(self):
+        with project({"a.py": "total = 1\n", "starter/given.py": SLOW_CALL}) as folder:
+            shown = self.report(folder, extra_findings=[{**self.call_at(3, "requests.get(url)"), "path": "starter/given.py"}])
+        for text in ("starter/given.py:3", "This call can wait for ever", "supplied"):
+            self.assertIn(text, shown.split("didn't hold up")[1])
+
     def test_a_quote_from_an_excluded_file_says_why_it_was_dropped(self):
         with project({"a.py": "total = 1\n", "old/b.py": SLOW_CALL, SETTINGS: 'exclude = ["old/"]\n'}) as folder:
             entry = {**self.call_at(3, "requests.get(url)"), "path": "old/b.py"}
@@ -225,12 +455,12 @@ class Reviewed(Visible):
 
 
 class LabMarks(Visible):
-    WORDS = r"(?i)\bmarks?\b|\bpoints\b|\bgrade\b|\bLevel [0-3]\b"
+    WORDS = r"(?i)\bmarks?\b|\bscored\b|a level from|\bpoints\b|\bgrade\b|\bLevel [0-3]\b"
 
     def test_no_report_mentions_marks_unless_asked(self):
-        with project({"a.py": SECRET + SLOW_CALL}) as folder:
+        with project({"a.py": SECRET + SLOW_CALL + "\n\ndef load():\n    pass\n"}) as folder:
             shown = {name: run("scan", folder, "--format", name)[1] for name in SCAN_FORMATS}
-            shown["report"], shown["report json"] = self.report(folder), self.report(folder, "--format", "json")
+            shown["report"], shown["report json"] = self.report(folder, levels={"x": {"level": 9}}), self.report(folder, "--format", "json")
             shown["checklist"] = run("checklist", folder)[1]
         for name, text in shown.items():
             with self.subTest(report=name):

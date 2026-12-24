@@ -22,7 +22,7 @@ CATEGORIES = {
     "reproducibility": "Reproducibility and dependencies",
     "readability": "Readability, naming and formatting",
     "documentation": "Documentation and completeness",
-    "extras": "Speed, unfinished code and commits (not scored)",
+    "extras": "Speed, unfinished code and commits",
 }
 CONFIDENCES = ("certain", "likely", "possible")
 
@@ -60,6 +60,7 @@ class Finding:
     risk: str = ""
     also: tuple[str, ...] = ()  # other files with the same problem
     twin: int = 0  # 1 for the second finding that reads the same in this file, 2 for the third
+    seal: str = ""  # for a finding a person has to confirm: changes when the line itself does
 
     @property
     def location(self) -> str:
@@ -76,7 +77,17 @@ class Finding:
         text = re.sub(r":\d+", "", text)
         if self.twin:  # hiding a password can make two findings read the same, and the second must count as new
             text += f" twin {self.twin}"
-        return hashlib.sha256(f"{self.rule_id}|{self.path}|{text}".encode()).hexdigest()[:16]
+        return hashlib.sha256(f"{self.rule_id}|{self.path}|{text}".encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+    @property
+    def id(self) -> str:
+        """What a person confirms: this finding, on a line that still reads the same."""
+        return f"{self.fingerprint}-{self.seal}" if self.seal else self.fingerprint
+
+    @property
+    def is_grave(self) -> bool:
+        """Too serious for a settings file or an AI to dismiss alone. That includes any possible password."""
+        return self.effective_risk == "critical" or self.rule_id == "GOV-01"
 
     def sort_key(self) -> tuple:
         return (

@@ -160,6 +160,21 @@ class Website(unittest.TestCase):
         self.assertIn("Needs a person to confirm", report)
         self.assertNotIn("Lab marks", report)
 
+    def test_a_long_list_of_left_out_files_is_shown_in_full(self):
+        many = {f"src/a_file_with_quite_a_long_name_{number}.py": "total = 1\n" for number in range(90)}
+        with copy_of({**SHOP, **many, ".data-hygiene.toml": 'exclude = ["src/"]\n'}):
+            result = self.finish(self.start())["result"]
+        self.assertIn("a_file_with_quite_a_long_name_89.py", " ".join(result["limits"]))
+        self.assertIn("90 files left out", " ".join(result["not_counted"]))
+
+    def test_marks_say_when_a_dismissed_critical_is_waiting(self):
+        settings = '[[exceptions]]\nrule = "GOV-01"\npath = "*"\nreason = "x"\n'
+        with copy_of({**SHOP, ".data-hygiene.toml": settings}):
+            job = self.finish(self.start(lab_marks=True))
+        waiting = [mark["category"] for mark in job["result"]["marks"] if mark["to_confirm"]]
+        self.assertEqual(waiting, [CATEGORIES["governance"]])
+        self.assertIn("nobody has confirmed", self.ask("GET", f"/api/jobs/{job['id']}/report")[1])
+
     def test_a_broken_settings_file_is_explained(self):
         with copy_of({**SHOP, ".data-hygiene.toml": "exclude = ["}):
             job = self.finish(self.start())

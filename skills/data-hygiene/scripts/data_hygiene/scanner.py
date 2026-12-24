@@ -1,5 +1,6 @@
 """Run every check on a project and collect the result."""
 
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable
@@ -10,9 +11,10 @@ from . import sqltext, yamltext
 from .checks import covered_rules, run_checks
 from .model import RISKS, Finding, rules
 from .project import SUPPLIED_FOLDERS, LeftOut, Project, SourceFile
-from .redact import NO_VALUES, redact
+from .redact import NO_VALUES, redact, redact_reason
 from .secret_lines import quote
-from .settings import Settings
+from .settings import SETTINGS_NAME, Exemption, Settings
+from .wording import one_line
 
 NEEDS_SQL_PARSER = ("COR-07", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04")
 NEEDS_YAML_READER = tuple(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11))
@@ -29,8 +31,7 @@ class Dismissal:
 
     @property
     def needs_a_person(self) -> bool:
-        """A critical finding isn't settled by a settings file or an AI. Somebody has to look."""
-        return self.finding.effective_risk == "critical" and not self.confirmed_by
+        return self.finding.is_grave and not self.confirmed_by
 
 
 @dataclass
@@ -45,6 +46,8 @@ class Result:
     left_out: LeftOut = field(default_factory=LeftOut)
     git_problems: list[str] = field(default_factory=list)
     files_read: int = 0
+    files_judged: int = 0  # the author's own, so without the supplied ones
+    unused: list[Exemption] = field(default_factory=list)
     packs: set[str] = field(default_factory=set)
     not_chosen: int = 0
     reviewed: bool = False
@@ -78,27 +81,36 @@ def scan(
     settings = settings or Settings()
     project = Project(root, excluded=settings.exclude, supplied=(*SUPPLIED_FOLDERS, *settings.supplied))
     raw, failed = run_checks(project, chosen, progress)
-    result = Result(
-        project.root, left_out=project.left_out, files_read=len(project.files) + len({c.path for c in project.cells})
-    )
+    if sqltext.sqlglot:
+        # Only the statements a check tried to parse, and couldn't.
+        project.left_out.unparsed = [
+            f"{item.path}:{item.line}" for item in project.__dict__.get("_statements", []) if item.failed
+        ]
+    read = {file.path for file in [*project.files, *project.cells]}
+    own = [path for path in read if path != SETTINGS_NAME and not project.is_supplied(path)]
+    result = Result(project.root, left_out=project.left_out, files_read=len(read), files_judged=len(own))
     # A whole-file copy already covers every query step repeated inside it.
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
     unique = {(f.rule_id, f.path, f.line, f.message): f for f in raw}
-    files, seen = {file.label: file for file in [*project.files, *project.cells]}, Counter()
+    files, seen, used = {file.label: file for file in [*project.files, *project.cells]}, Counter(), []
     for finding in sorted(unique.values(), key=Finding.sort_key):
         safe = without_secrets(finding, files.get(finding.path))
         seen[safe.fingerprint] += 1
         safe = replace(safe, twin=seen[safe.fingerprint] - 1)
         exemption = next((item for item in settings.exemptions if item.covers(safe)), None)
         if exemption:
-            reason = redact(exemption.reason, project.secret_values)
-            person = redact(exemption.confirmed_by, project.secret_values)
-            result.dismissed.append(Dismissal(safe, reason, "the settings file", person))
+            used.append(exemption)
+            reason = redact_reason(exemption.reason, project.secret_values)
+            person = redact(exemption.confirmed_by, project.secret_values) if exemption.id == safe.id else ""
+            result.dismissed.append(Dismissal(safe, one_line(reason), "the settings file", one_line(person)))
         elif baseline and safe.fingerprint in baseline:
             result.known.append(safe)
         else:
             result.findings.append(safe)
+    result.unused = [
+        item for item in settings.exemptions if item not in used and (chosen is None or item.rule in chosen)
+    ]
     result.packs = project.packs
     result.not_checked = not_checked(failed, project.packs)
     if not project.has_git:
@@ -112,9 +124,14 @@ def scan(
 
 def without_secrets(finding: Finding, file: SourceFile | None) -> Finding:
     evidence = file.quote(finding.evidence, finding.line) if file else quote(finding.evidence)
-    return replace(
-        finding, message=redact(finding.message, file.secret_values if file else NO_VALUES), evidence=evidence
-    )
+    message = one_line(redact(finding.message, file.secret_values if file else NO_VALUES))
+    return replace(finding, message=message, evidence=evidence, seal=seal_of(finding, file) if finding.is_grave else "")
+
+
+def seal_of(finding: Finding, file: SourceFile | None) -> str:
+    """Two characters that change with the line. More would help somebody with the report to test guesses."""
+    line = f"{file.line(finding.line).strip()}{file.outputs}" if file else f"{finding.message}{finding.evidence}"
+    return hashlib.sha256(f"{finding.rule_id}|{line}".encode("utf-8", "surrogateescape")).hexdigest()[:2]
 
 
 def not_checked(failed: dict[str, str], packs: set[str]) -> dict[str, str]:

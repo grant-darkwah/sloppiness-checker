@@ -26,8 +26,8 @@ Most costly problems show up only when two places are compared. Go through these
 ## 3. Answer
 
 - Answer every question. Quote the exact text of the line. The tool drops a finding whose quote it can't find.
-- Judge each `scan_findings` entry only after opening the line it names. A critical one that you call a false alarm stays in the report until a person confirms it.
-- Look at the files under `left_out`, because the scanner didn't check them in full. Findings in excluded or supplied files can't be added, so name those problems in your summary.
+- Judge each `scan_findings` entry only after opening the line it names. A critical one or a possible password that you call a false alarm stays in the report until a person confirms it.
+- Look at the files under `left_out`, because the scanner didn't check them in full. Findings in excluded or supplied files aren't counted, so name those problems in your summary too.
 - Put problems that no question covers in `extra_findings`, under the closest rule.
 - Answer the questions ending in `-00` last, after reading the project once more for what the other rules missed.
 - If the file has `levels`, set them at the end, using the meanings in `how_to_answer`. A project made only of documents is still judged on correctness: its figures and reasoning are the work. Give level 0 where a category doesn't apply.

@@ -138,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _send_json(self, status: int, content: object) -> None:
-        self._send(status, json.dumps(content, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        self._send(status, json.dumps(content).encode(), "application/json; charset=utf-8")
 
     def _send(self, status: int, body: bytes, kind: str, disposition: str = "") -> None:
         self.send_response(status)

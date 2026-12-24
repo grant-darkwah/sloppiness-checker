@@ -1,7 +1,6 @@
 """Check one downloaded project and save the result for the page. The server runs this as its own process."""
 
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
@@ -13,9 +12,10 @@ from data_hygiene.grading import WEIGHTS, grade  # noqa: E402 - needs the path a
 from data_hygiene.model import CATEGORIES, RISKS, Finding, rules, rules_in  # noqa: E402
 from data_hygiene.project import SUPPLIED_FOLDERS, Project, SourceFile  # noqa: E402
 from data_hygiene.redact import HIDDEN, redact  # noqa: E402
-from data_hygiene.report import HEADINGS, as_markdown, dismissal_line, grouped, limits  # noqa: E402
+from data_hygiene.report import HEADINGS, as_markdown, dismissal_line, grouped, limits, not_counted  # noqa: E402
 from data_hygiene.scanner import Result, scan  # noqa: E402
 from data_hygiene.settings import SettingsError, load_settings, named_places  # noqa: E402
+from data_hygiene.wording import json_text, plural, without_password  # noqa: E402
 
 LINES_AROUND = 3
 LONGEST_LINE = 240
@@ -57,12 +57,12 @@ def files_by_label(project: Project) -> dict[str, SourceFile]:
 
 def place(finding: Finding, files: dict[str, SourceFile]) -> dict:
     return {
-        "path": finding.path,
-        "file": re.sub(r" \(cell \d+\)$", "", finding.path),
+        "path": without_password(finding.path),
+        "file": without_password(re.sub(r" \(cell \d+\)$", "", finding.path)),
         "line": finding.line,
         "message": finding.message,
         "confidence": finding.confidence,
-        "also": list(finding.also[:10]),
+        "also": [without_password(path) for path in finding.also[:10]],
         "code": code_around(finding, files),
         "id": finding.fingerprint,
     }
@@ -77,6 +77,7 @@ def marks_lost(result: Result, chosen: list[str]) -> list[dict]:
             "level": c.expected,
             "points": round(c.expected_points, 2),
             "not_checked": len(c.unanswered),
+            "to_confirm": sum(rules()[item.finding.rule_id].category == c.name for item in result.to_confirm),
         }
         for c in grade(result)
         if c.name in names
@@ -92,10 +93,12 @@ def marks_in_report(marks: list[dict]) -> str:
         f"| {m['category']} | {m['level']} | {'-' if m['points'] else ''}{m['points']:.2f} | {m['not_checked']} |"
         for m in marks
     ]
+    waiting = sum(item["to_confirm"] for item in marks)
+    note = f" It also leaves out {plural(waiting, 'dismissed finding')} that nobody has confirmed." if waiting else ""
     return "\n".join(
         [
             "", "## Lab marks lost, from the scanner alone (experimental)", "",
-            f"About {total:.2f} points. This isn't the full grade: the rules not checked can cost marks too.", "",
+            f"About {total:.2f} points. This isn't the full grade: the rules not checked can cost marks too.{note}", "",
             "| Category | Level (0 to 3) | Points | Rules not checked |", "|---|---|---|---|", *rows, "",
         ]
     )  # fmt: skip
@@ -125,7 +128,8 @@ def for_page(result: Result, project: Project, chosen: list[str], *, lab_marks: 
         "problems": problems,
         "to_confirm": [dismissal_line(item) for item in result.to_confirm],
         "dismissed": [dismissal_line(item) for item in result.dismissed if not item.needs_a_person],
-        "limits": [redact(note) for note in limits(result, show_all=True)],
+        "not_counted": not_counted(result),
+        "limits": limits(result, show_all=True),
         "commit": project.git("rev-parse", "HEAD").strip(),
         "markdown": as_markdown(result, show_all=True) + marks_in_report(marks),
     }
@@ -156,7 +160,7 @@ def main() -> int:
         content = {"error": redact(str(error).replace(str(options.project), "the project"))}
     except MemoryError:
         content = {"error": "This project needs more memory than the checker allows."}
-    options.output.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+    options.output.write_text(json_text(content), encoding="utf-8")
     return 0
 
 

@@ -1196,7 +1196,7 @@
  {
   "id": "PERF-01",
   "title": "No `SELECT *` in production queries",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "low",
   "source": "J",
@@ -1206,7 +1206,7 @@
  {
   "id": "PERF-02",
   "title": "Large data isn't pulled into one machine's memory (`collect()`, `toPandas()`)",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "high",
   "source": "STD",
@@ -1216,7 +1216,7 @@
  {
   "id": "PERF-03",
   "title": "Python functions aren't used where Spark has a built-in one",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "STD",
@@ -1226,7 +1226,7 @@
  {
   "id": "PERF-04",
   "title": "Uneven data, needless shuffles and many small files are dealt with",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "STD",
@@ -1237,7 +1237,7 @@
  {
   "id": "PERF-05",
   "title": "Large tables have suitable indexes or partitions, backed by a query plan",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "J",
@@ -1248,7 +1248,7 @@
  {
   "id": "PERF-06",
   "title": "Memory, CPU and running time have limits",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "J",
@@ -1258,7 +1258,7 @@
  {
   "id": "SLOP-01",
   "title": "No empty or stub functions",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "medium",
   "source": "STD",
@@ -1268,7 +1268,7 @@
  {
   "id": "SLOP-02",
   "title": "Comments explain why, not what the line already says",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "low",
   "source": "STD",
@@ -1279,7 +1279,7 @@
  {
   "id": "SLOP-03",
   "title": "Every package and function used really exists",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "both",
   "risk": "high",
   "source": "STD",
@@ -1290,7 +1290,7 @@
  {
   "id": "SLOP-04",
   "title": "No unused scaffolding or generic filler text",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "both",
   "risk": "low",
   "source": "F-scanner",
@@ -1301,7 +1301,7 @@
  {
   "id": "SLOP-05",
   "title": "\"It works\" claims have saved evidence",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "review",
   "risk": "medium",
   "source": "F-R29",
@@ -1312,7 +1312,7 @@
  {
   "id": "GIT-01",
   "title": "Commit messages are specific, short and accurately labelled",
-  "category": "Speed, unfinished code and commits (not scored)",
+  "category": "Speed, unfinished code and commits",
   "check": "scan",
   "risk": "low",
   "source": "F-R13",

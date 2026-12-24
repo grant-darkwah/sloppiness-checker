@@ -32,7 +32,7 @@ In every command below, `hygiene` means `"${CLAUDE_SKILL_DIR}/scripts/hygiene"`.
 8. **Report back:**
    - anything under "Needs a person to confirm", first. Say who dismissed it and why, and ask the user to look. Never confirm one yourself
    - problems in risk order: file and line, why it matters, and a fix written for this project's own code or text
-   - what the report leaves out: dismissed findings, findings hidden by a baseline, excluded files and files that couldn't be read
+   - what the report leaves out: dismissed findings, findings hidden by a baseline, and files that were excluded, supplied, ignored by git or not readable
    - which rules weren't checked
    - only with `--lab-marks`: expected and worst case marks, called an experimental estimate, with the reason for each category
    - where the results are saved
@@ -90,18 +90,18 @@ reason = "Run once by hand, and watched"
 
 Paths name a whole file or folder. Everything they leave out is listed in the report.
 
-An exception needs a reason, and stays listed in the report. A critical finding also needs a person: until somebody confirms it, the report shows it under "Needs a person to confirm", with its id. To confirm it, that person adds the id and their name to its exception:
+An exception needs a reason, and stays listed in the report. A critical finding or a possible password also needs a person: until somebody confirms it, the report shows it under "Needs a person to confirm", with its id. To confirm it, that person adds the id and their name to its exception:
 
 ```toml
 [[exceptions]]
 rule = "GOV-01"
 path = "docs/example.md"
 reason = "An invalid sample key"
-id = "3f2a91c07d5e8b64"
+id = "3f2a91c07d5e8b64-1c"
 confirmed_by = "Sam"
 ```
 
-Only add `confirmed_by` when the user says a person has checked that finding.
+Only add `confirmed_by` when the user says a person has checked that finding. The id changes when the line does, so a new password on it has to be confirmed again.
 
 ## Credit
 

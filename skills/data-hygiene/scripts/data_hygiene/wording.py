@@ -1,0 +1,49 @@
+"""Show text from a project or a review without letting it change the report around it."""
+
+import json
+import re
+
+from .redact import HIDDEN, SENSITIVE_NAME, find_secrets, redact
+
+PASSWORD_IN_NAME = re.compile(rf"{SENSITIVE_NAME}[\w.-]{{0,20}}=")
+LOGIN_IN_NAME = re.compile(r":[^:@/\s]+@")
+
+
+def one_line(text: str) -> str:
+    """One line with nothing invisible in it, so it can't add a line, a heading or a terminal command."""
+    return " ".join("".join(letter if letter.isprintable() else stand_in(letter) for letter in text).split())
+
+
+def stand_in(letter: str) -> str:
+    return "\N{REPLACEMENT CHARACTER}" if "\ud800" <= letter <= "\udfff" else " "
+
+
+def safe_code(text: str) -> str:
+    """Text shown as code in Markdown."""
+    return "`" + one_line(text).replace("`", "'").replace("|", "/") + "`"
+
+
+def prose(text: str) -> str:
+    """A sentence in Markdown. HTML and pictures in it are shown as text, except inside its own `code`."""
+    text = one_line(text)
+    if text.count("`") % 2:
+        text = text.replace("`", "'")
+    parts = text.split("`")
+    parts[::2] = [part.replace("<", "&lt;").replace("![", "! [") for part in parts[::2]]
+    return "`".join(parts)
+
+
+def without_password(name: str) -> str:
+    """A file name, unless somebody wrote a password in it."""
+    name = LOGIN_IN_NAME.sub(f":{HIDDEN}@", name)
+    return redact(name) if find_secrets(name, settings_file=True) or PASSWORD_IN_NAME.search(name) else name
+
+
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def json_text(content: object, indent: int = 2) -> str:
+    """JSON that's easy to read, with every invisible or damaged character written as a code."""
+    text = json.dumps(content, indent=indent, ensure_ascii=False)
+    return re.sub(r"[^\x20-\x7e\n]", lambda m: m[0] if m[0].isprintable() else json.dumps(m[0])[1:-1], text) + "\n"

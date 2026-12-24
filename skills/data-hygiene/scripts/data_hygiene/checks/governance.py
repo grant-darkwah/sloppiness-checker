@@ -16,6 +16,12 @@ EMAIL = re.compile(
     r"\b[\w.+-]+@(?!example\.|test\.|localhost)[\w-]+\.(?!invalid|example|test|local\b)[a-z]{2,}\b", re.I
 )
 MAX_HISTORY_BYTES = 40_000_000
+HISTORY_NOT_SEARCHED = [".csv", ".ipynb", ".json", ".jsonl", ".lock", ".svg"]  # these would be mostly false alarms
+NOT_TEXT = [
+    ".7z", ".avro", ".bz2", ".class", ".db", ".docx", ".gif", ".gz",
+    ".ico", ".jar", ".jpeg", ".jpg", ".joblib", ".mp4", ".orc", ".parquet", ".pdf", ".pickle", ".pkl", ".png", ".pptx",
+    ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
+]  # fmt: skip
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
 
@@ -49,15 +55,22 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
         if not name.endswith((".example", ".sample", ".template")):
             yield Finding("GOV-01", name, 0, "An .env file was committed at some point in the history", "", "certain")
     log = project.git(
-        "log", "--all", "--no-ext-diff", "--no-textconv", "--no-color", "-p", "-U0", "--format=commit %h",
-        "--", ":!*.csv", ":!*.ipynb", ":!*.json", ":!*.lock", ":!*.svg", ":!*.jsonl",
+        # Without --text, a .gitattributes file in the project could mark its code as binary and hide it from here.
+        "log", "--all", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "-p", "-U0", "--format=commit %h",
+        "--", *(f":(exclude,icase)*{kind}" for kind in [*HISTORY_NOT_SEARCHED, *NOT_TEXT]),
     )  # fmt: skip
+    project.left_out.history = [*HISTORY_NOT_SEARCHED, "files that aren't text, such as .zip"]
     if len(log) > MAX_HISTORY_BYTES:
         log = log[:MAX_HISTORY_BYTES]
         project.git_problems.append("the history is very long, so only the newest part was searched for secrets")
-    current = {(finding.path, finding.message) for finding in secrets_in_files(project)}
+    files = {file.label: file for file in project.files}
+    current = {
+        (found.path, files[found.path].line(found.line).strip())
+        for found in secrets_in_files(project)
+        if found.path in files
+    }
     commit = path = ""
-    seen = set()
+    older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and the lines
     for line in log.splitlines():
         if line.startswith("commit "):
             commit = line[7:]
@@ -65,11 +78,12 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
             path = line[6:]
         elif line.startswith("+") and re.search(r"(?i)pass|pwd|secret|key|token|://|AKIA|gh[pousr]_|xox|sk-", line):
             for _, kind in find_secrets(line[1:], settings_file=path.endswith(SETTINGS)):
-                message = f"This looks like a real {kind}"
-                if (path, message) not in current and (path, kind) not in seen:
-                    seen.add((path, kind))
-                    note = f"{message} in the git history (commit {commit})"
-                    yield Finding("GOV-01", path, 0, note, "[hidden]", "possible")
+                if (path, line[1:].strip()) not in current:
+                    older.setdefault((path, kind), (commit, set()))[1].add(line[1:].strip())
+    for (path, kind), (commit, lines) in older.items():
+        more = f", and {len(lines) - 1} more" if len(lines) > 1 else ""
+        message = f"This looks like a real {kind} in the git history (commit {commit}){more}"
+        yield Finding("GOV-01", path, 0, message, "[hidden]", "possible")
 
 
 @check("GOV-02")

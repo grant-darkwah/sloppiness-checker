@@ -152,7 +152,6 @@ function showResults(job) {
   const facts = [`${plural(result.files_read, "file")} read`];
   if (result.commit) facts.push(`version ${result.commit.slice(0, 7)}`);
   if (job.branch) facts.push(`branch ${job.branch}`);
-  if (result.to_confirm.length) facts.unshift(`${result.to_confirm.length} dismissed critical not counted`);
   if (result.tools.length) facts.push(`uses ${result.tools.join(" and ")}`);
   $("about").textContent = facts.join(", ");
   $("download").href = `/api/jobs/${job.id}/report`;
@@ -160,7 +159,7 @@ function showResults(job) {
   $("category").replaceChildren(make("option", { value: "", text: "All" }), ...categories.map((name) => make("option", { value: name, text: name })));
   $("find").value = "";
   $("limit-list").replaceChildren(...result.limits.map((text) => make("li", { text })));
-  for (const [id, lines] of [["to-confirm", result.to_confirm], ["dismissed", result.dismissed]]) {
+  for (const [id, lines] of [["not-counted", result.not_counted], ["to-confirm", result.to_confirm], ["dismissed", result.dismissed]]) {
     $(id).hidden = !lines.length;
     $(`${id}-list`).replaceChildren(...lines.map((text) => make("li", { text })));
   }
@@ -177,7 +176,7 @@ function drawMarks(marks) {
   $("marks-title").textContent = `Lab marks lost so far (experimental): about ${total.toFixed(2)}`;
   $("marks-rows").replaceChildren(...marks.map((item) => make("tr", {},
     make("th", { scope: "row", text: item.category }),
-    make("td", { text: item.level ? `${item.level} of 3` : "Nothing found" }),
+    make("td", { text: `${item.level ? `${item.level} of 3` : "Nothing found"}${item.to_confirm ? `, but ${item.to_confirm} to confirm` : ""}` }),
     make("td", { text: item.points ? `−${item.points.toFixed(2)}` : "0.00" }),
     make("td", { text: item.not_checked }))));
 }

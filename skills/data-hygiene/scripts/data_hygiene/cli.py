@@ -17,7 +17,8 @@ from .review import blank_review, combine, load_review
 from .scanner import Result, load_baseline, save_baseline, scan
 from .settings import Settings, SettingsError, load_settings, named_places
 from .tracing import blank_trace, files_not_found, load_trace, read_brief
-from .training import compare, read_review
+from .training import compare, read_review, saved_marks
+from .wording import json_text, one_line, without_password
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,14 +132,14 @@ def run_report(options: argparse.Namespace) -> tuple[str, str]:
     settings = settings_for(options)
     result, levels = scan(options.project, settings), None
     if options.review:
-        review = load_review(options.review, open_project(options, settings))
+        review = load_review(options.review, open_project(options, settings), lab_marks=options.lab_marks)
         result, levels = combine(result, review), review.levels
     categories = grade(result, levels) if options.lab_marks else []
     if options.format == "json":
         content = json_content(result)
         if options.lab_marks:
             content["lab_marks"] = marks_json(categories, options.lab)
-        return json.dumps(content, indent=2, ensure_ascii=False) + "\n", summary(result)
+        return json_text(content), summary(result)
     text = as_markdown(result, show_all=options.all)
     return text + (marks_markdown(result, categories, options.lab) if options.lab_marks else ""), summary(result)
 
@@ -148,7 +149,7 @@ def run_trace(options: argparse.Namespace) -> tuple[str, str]:
     if options.answers:
         items, rejected = load_trace(options.answers, project)
         not_found = files_not_found(options.answers, project)
-        text = trace_markdown(project.root.name, items, rejected, not_found, project.left_out)
+        text = trace_markdown(without_password(project.root.name), items, rejected, not_found, project.left_out)
         return text, f"{len(items)} requirements"
     if not options.brief:
         raise SettingsError("Give --brief to make the list, or --answers to check a filled-in one")
@@ -157,11 +158,11 @@ def run_trace(options: argparse.Namespace) -> tuple[str, str]:
 
 def run_train(options: argparse.Namespace) -> tuple[str, str]:
     saved = json.loads(options.grade.read_text(encoding="utf-8"))
-    if isinstance(saved, dict):
-        saved = saved.get("lab_marks", saved)  # before 0.5.0 the marks weren't in a section of their own
-    if not isinstance(saved, dict) or "categories" not in saved:
-        raise SettingsError(f"{options.grade} has no lab marks. Save it with: report --lab-marks --format json")
-    outcome = compare(read_review(options.review.read_text(encoding="utf-8")), saved)
+    try:
+        marks = saved_marks(saved)
+    except ValueError as error:
+        raise SettingsError(f"{options.grade} can't be compared: {error}") from error
+    outcome = compare(read_review(options.review.read_text(encoding="utf-8")), marks)
     return train_markdown(options.review, outcome), f"{len(outcome['missed'])} remarks missed"
 
 
@@ -184,6 +185,6 @@ def main(arguments: list[str] | None = None) -> int:
         else:
             print(text)
     except (SettingsError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-        print(f"hygiene: {redact(str(error))}", file=sys.stderr)
+        print(f"hygiene: {one_line(redact(str(error)))}", file=sys.stderr)
         return 2
     return 0

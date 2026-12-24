@@ -100,6 +100,10 @@ WRITTEN_VALUE = re.compile(
 STATED_VALUE = re.compile(
     rf"(?:(?<=\bis )|(?<=\bas )|(?<=\b[Uu]se ))(?!(?i:{ORDINARY})(?:\W|$))(?P<value>[^\s\[]+?)(?=[.,;:)]*(?:\s|$))"
 )
+AFTER_NAME = re.compile(
+    rf"(?P<name>{SENSITIVE_NAME}s?['\"]?[ \t]+)(?!\[hidden\]|(?i:{ORDINARY}|bucket|budget|check|constant|count|format"
+    r"|id|key|limit|line|placeholder|prompt|sample|size|storage|string|test|tests|text|type|url|used|vault)\b)[^\s.,;:!?]+"
+)
 PLAIN_WORD = re.compile(r"[A-Z]?[a-z'-]+|[A-Z]+")
 SAYS_WHO = re.compile(r"(?i)\b(?:user(?:name)?|login|account|log ?in|sign ?in)\b")
 OTHER_SECRETS = (
@@ -202,6 +206,18 @@ def redact(text: str, values: SecretValues = NO_VALUES) -> str:
             lambda match: match[0] if PLAIN_WORD.fullmatch(match[0]) and not about_a_login else HIDDEN, text
         )
     return text
+
+
+def redact_note(text: str, values: SecretValues = NO_VALUES) -> str:
+    """For what a person or a reviewer wrote. It says why when a very long line had to be hidden."""
+    if any(len(line) > LONGEST_LINE for line in text.split("\n")):
+        return f"[hidden, because it's over {LONGEST_LINE:,} characters]"
+    return redact(text, values)
+
+
+def redact_reason(text: str, values: SecretValues = NO_VALUES) -> str:
+    """For the reason a finding was dismissed. It's about a password so often that an odd word after that name goes."""
+    return AFTER_NAME.sub(lambda match: match["name"] + HIDDEN, redact_note(text, values))
 
 
 def hide(text: str) -> tuple[str, list[str]]:

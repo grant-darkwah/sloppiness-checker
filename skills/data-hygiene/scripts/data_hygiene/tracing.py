@@ -12,6 +12,7 @@ from .project import Project
 from .quotes import quote_problem
 from .redact import HIDDEN, redact
 from .secret_lines import NAMED, TABLE_RULE, redact_brief
+from .wording import json_text, one_line
 
 STATUSES = ("met", "partly", "missing", "not_checked")
 MAX_BRIEF_BYTES = 5_000_000
@@ -137,7 +138,9 @@ def named_files(brief: str) -> dict[str, int]:
 def places_for(name: str, project: Project) -> list[str]:
     """Where the project has this file or folder. Capitals don't matter."""
     wanted = name.strip("/").lower()
-    known = project.folders if name.endswith("/") else project.paths
+    known = {*project.paths, *project.left_out.excluded_files}  # an excluded file isn't a missing one
+    if name.endswith("/"):
+        known = {parent.as_posix() for path in known for parent in Path(path).parents} - {"."}
     return [path for path in sorted(known) if path.lower() == wanted or path.lower().endswith("/" + wanted)]
 
 
@@ -189,7 +192,7 @@ def blank_trace(brief: str, project: Project) -> str:
             for item in requirements_in(brief)
         ],
     }  # fmt: skip
-    return json.dumps(content, indent=1, ensure_ascii=False) + "\n"
+    return json_text(content, indent=1)
 
 
 def files_not_found(path: Path, project: Project) -> list[str]:
@@ -207,7 +210,7 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
     items, rejected = [], []
     for number, entry in enumerate(content["requirements"], 1):
         item = Requirement(number, entry.get("brief_line") or 0, redact_brief(str(entry.get("text", ""))))
-        item.note = redact(str(entry.get("note", "")), project.secret_values).strip()
+        item.note = one_line(redact(str(entry.get("note") or ""), project.secret_values))
         for proof in entry.get("evidence", []):
             place, line = str(proof.get("path", "")), proof.get("line")
             line = line if isinstance(line, int) else 0

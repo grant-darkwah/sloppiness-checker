@@ -46,6 +46,18 @@ class LeftOut:
     unread: dict[str, str] = field(default_factory=dict)  # each file, and why
     not_opened: list[str] = field(default_factory=list)  # data files, and kinds of file no check reads
     folders: set[str] = field(default_factory=set)  # skipped because of their name, such as build
+    ignored: list[str] = field(default_factory=list)  # by git, so not part of what it would share
+    unparsed: list[str] = field(default_factory=list)  # places with SQL the parser can't read
+    history: list[str] = field(default_factory=list)  # kinds of file whose git history wasn't searched
+
+    @property
+    def excluded_files(self) -> set[str]:
+        return {path for files in self.excluded.values() for path in files}
+
+    @property
+    def supplied_files(self) -> set[str]:
+        """Without the ones that were excluded too, so no file is counted twice."""
+        return {path for files in self.supplied.values() for path in files} - self.excluded_files
 
 
 def strings_in(value: object) -> Iterator[str]:
@@ -128,16 +140,17 @@ class Project:
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
-        self.left_out.excluded = {place: [] for place in self.excluded}
-        for path in self._list_paths():
-            if place := covering(path, self.excluded):
-                self.left_out.excluded[place].append(path)
-            else:
-                self.paths.append(path)
+        listed = self._list_paths()
+        known = sorted({*listed, *self.left_out.unread})
+        for place in self.excluded:
+            self.left_out.excluded[place] = [path for path in known if covering(path, [place])]
+        excluded = self.left_out.excluded_files
+        self.left_out.unread = {path: why for path, why in self.left_out.unread.items() if path not in excluded}
+        self.paths = [path for path in listed if path not in excluded]
         for path in self.paths:
             self._read(path)
         for place in self.supplied:
-            covered = [path for path in self.paths if covering(path, [place])]
+            covered = [path for path in known if covering(path, [place])]
             if covered or place not in SUPPLIED_FOLDERS:
                 self.left_out.supplied[place] = covered
 
@@ -151,7 +164,11 @@ class Project:
             self.git_problems.clear()  # not a repository, so there was nothing to read
         return bool(top) and Path(top.strip()).resolve() == self.root
 
-    def git(self, *arguments: str) -> str:
+    def git_files(self, *options: str) -> list[str]:
+        """Paths that git lists. A name that isn't valid text is kept exact, so its file can still be opened."""
+        return [path for path in self.git("ls-files", "-z", *options, errors="surrogateescape").split("\0") if path]
+
+    def git(self, *arguments: str, errors: str = "replace") -> str:
         """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
         # A repository's own settings can name programs for git to start, so those settings are turned off.
         settings = ("core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false")
@@ -168,31 +185,42 @@ class Project:
         if result.returncode != 0:
             self.git_problems.append(f"git {arguments[0]} stopped with an error")
             return ""
-        return result.stdout.decode("utf-8", "replace")
+        return result.stdout.decode("utf-8", errors)
 
     def _list_paths(self) -> list[str]:
         if self.has_git:
-            listed = self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
-            found = {path for path in listed if path and (self.root / path).is_file()}
-            folders = {path.rstrip("/") for path in listed if path and (self.root / path).is_dir()}
+            found = {path.rstrip("/") for path in self.git_files("--cached", "--others", "--exclude-standard")}
+            self.left_out.ignored = self.git_files("--others", "--ignored", "--exclude-standard", "--directory")
         else:
-            found, folders = set(), set()
+            found = set()
             for folder, subfolders, names in os.walk(self.root, onerror=self._cannot_open):
                 inside = Path(folder).relative_to(self.root)
                 self.left_out.folders.update(
                     (inside / name).as_posix() for name in subfolders if name in SKIPPED_FOLDERS - {".git"}
                 )
                 subfolders[:] = [name for name in subfolders if name not in SKIPPED_FOLDERS]
-                folders.update((inside / name).as_posix() for name in subfolders if (Path(folder) / name).is_symlink())
-                found.update((inside / name).as_posix() for name in names)
-        for path in found | folders:
+                links = [name for name in subfolders if (Path(folder) / name).is_symlink()]
+                found.update((inside / name).as_posix() for name in [*names, *links])
+        usual = []
+        for path in sorted(found):
             parts = Path(path).parts
             if skipped := next((n for n, name in enumerate(parts[:-1], 1) if name in SKIPPED_FOLDERS), 0):
                 self.left_out.folders.add("/".join(parts[:skipped]))
-                found.discard(path)
-            elif path in folders and not covering(path, self.excluded):
-                self.left_out.unread[path] = "a link to a folder, or a repository of its own"
-        return sorted(found)
+            elif why := self._not_a_file(self.root / path):
+                self.left_out.unread[path] = why
+            else:
+                usual.append(path)
+        return usual
+
+    def _not_a_file(self, full: Path) -> str:
+        """Why this can't be opened as a file, or nothing when it can."""
+        if full.is_file():
+            return ""
+        if full.is_dir():
+            return "a link to a folder, or a repository of its own"
+        if full.is_symlink():
+            return "a link to something that doesn't exist"
+        return "it isn't an ordinary file" if full.exists() else "git tracks it, but it's missing from the folder"
 
     def _cannot_open(self, error: OSError) -> None:
         path = Path(error.filename or self.root).relative_to(self.root).as_posix()
@@ -203,7 +231,7 @@ class Project:
         """Files git has committed or staged. Without git, every file counts."""
         if not self.has_git:
             return set(self.paths)
-        return {path for path in self.git("ls-files", "-z").split("\0") if path}
+        return set(self.git_files())
 
     @cached_property
     def folders(self) -> set[str]:

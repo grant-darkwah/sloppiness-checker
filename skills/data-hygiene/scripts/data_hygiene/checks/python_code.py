@@ -395,8 +395,9 @@ def repeated_setup(project: Project) -> Iterator[Finding]:
     for (name, _), places in constants.items():
         if len({file.path for file, _ in places}) > 1:
             file, node = places[0]
-            others = ", ".join(sorted({other.path for other, _ in places[1:]})[:3])
-            yield finding("STR-04", file, node, f"{name} is also defined in {others}", "certain")
+            others = sorted({other.path for other, _ in places[1:]})
+            more = f" and {len(others) - 3} more" if len(others) > 3 else ""
+            yield finding("STR-04", file, node, f"{name} is also defined in {', '.join(others[:3])}{more}", "certain")
 
 
 @check("STR-04")

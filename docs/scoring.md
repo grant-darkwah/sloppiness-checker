@@ -57,7 +57,7 @@ A category with nothing to report is left out and costs nothing.
 
 - With an AI review, the reviewer gives each category one overall level, using the three definitions above. That's the expected level.
 - A critical finding always means level 3.
-- Worst case is one level higher than expected wherever a finding points higher. It's level 3 wherever a dismissed critical finding is waiting for a person to confirm it.
+- Worst case is one level higher than expected wherever a finding points higher. A dismissed finding that's waiting for a person to confirm it counts there as if it were real, so a critical one means level 3.
 - Without an AI review, the level comes from the findings alone. Critical means level 3, high means level 2, and the rest means level 1. A few rules count for more because real reviews marked them down harder, such as copied files and a README that doesn't match.
 
 Counting findings didn't work with an AI review. A careful reader always finds something serious, so nearly every category came out at level 2.

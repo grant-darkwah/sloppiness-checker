@@ -2,12 +2,12 @@
 
 import posixpath
 import tomllib
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
 from .model import Finding, rules
+from .wording import one_line
 
 SETTINGS_NAME = ".data-hygiene.toml"
 
@@ -30,7 +30,7 @@ class Exemption:
         return (
             finding.rule_id == self.rule
             and fnmatch(finding.path, self.path)
-            and self.id in ("", finding.fingerprint)
+            and self.id in ("", finding.fingerprint, finding.id)
         )
 
 
@@ -43,7 +43,7 @@ class Settings:
 
 def named_places(values: object, name: str) -> tuple[str, ...]:
     """Files and folders from a setting, refusing any that would cover the whole project."""
-    if isinstance(values, str) or not isinstance(values, Iterable):
+    if not isinstance(values, list | tuple):
         raise SettingsError(f'{name} has to be a list, such as {name} = ["archive/"]')
     places = []
     for value in values:
@@ -56,6 +56,11 @@ def named_places(values: object, name: str) -> tuple[str, ...]:
     return tuple(places)
 
 
+def can_be_read(text: str) -> bool:
+    """Whether a reader would see any letter or number, since invisible characters aren't a reason or a name."""
+    return any(letter.isalnum() for letter in one_line(text))
+
+
 def read_exception(entry: object) -> Exemption:
     if not isinstance(entry, dict) or not all(isinstance(value, str) for value in entry.values()):
         raise SettingsError("each exception has to be a [[exceptions]] table with text values")
@@ -66,8 +71,10 @@ def read_exception(entry: object) -> Exemption:
     # A misspelt "path" would otherwise cover every file.
     if unknown := set(entry) - {"rule", "path", "reason", "id", "confirmed_by"}:
         raise SettingsError(f"the exception for {rule} has unknown settings: {', '.join(sorted(unknown))}")
-    if not entry.get("reason"):
+    if not can_be_read(entry.get("reason", "")):
         raise SettingsError(f"the exception for {rule} needs a reason")
+    if "confirmed_by" in entry and not can_be_read(entry["confirmed_by"]):
+        raise SettingsError(f"the exception for {rule} has 'confirmed_by' without a name")
     if not entry.get("path", "*"):
         raise SettingsError(f"the exception for {rule} has an empty path")
     if entry.get("confirmed_by") and not entry.get("id"):

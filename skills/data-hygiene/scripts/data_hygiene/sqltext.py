@@ -61,6 +61,11 @@ class Statement:
                 continue
         return None
 
+    @property
+    def failed(self) -> bool:
+        """Whether a check wanted the parsed statement and couldn't have it."""
+        return "tree" in self.__dict__ and self.tree is None
+
     def line_of(self, node) -> int:
         """Find a node's line from the first name inside it."""
         for name in node.find_all(exp.Identifier):

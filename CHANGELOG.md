@@ -4,16 +4,22 @@
 
 A report now says everything it leaves out, near the top.
 
-- **Files:** every report lists what was excluded, supplied or not readable, with the reason. It also names skipped folders such as `build`, and kinds of file no check reads.
+- **Files:** every report lists what was excluded, supplied, ignored by git, missing or not readable, with the reason. It also names skipped folders such as `build`, kinds of file no check reads, and SQL it couldn't read.
+- **Fixed: some files were skipped without a word.** This happened to files with accented names saved in an older encoding, broken links, and files git tracks that are missing from the folder.
+- **Fixed: a line in `.gitattributes` could hide old passwords** from the search of the git history. Reports now also say which kinds of file that search skips, and an old password is reported even when the same file still holds another.
 - **Settings that hide too much are refused.** An empty `exclude`, `"."`, or `exclude = "archive/"` without brackets used to hide most of a project without a word. A path now covers only the file or folder it names: `src` no longer hides `src_old.py`.
 - **Dismissed findings** show their rule, file, line and reason, and who dismissed them. Before, a false alarm from the AI review showed only the reason.
-- **A dismissed critical finding stays in the report** under "Needs a person to confirm". A person confirms one finding at a time, by its id.
+- **A dismissed critical finding or possible password stays in the report** under "Needs a person to confirm". A person confirms one finding at a time, by its id. If the line changes, for example to a real password, it needs confirming again.
+- **An exception that matches nothing any more** is mentioned.
 - **Baselines** say how many hidden findings are critical.
 - **Every critical place is listed,** not only the first five.
-- **A second problem in a file is no longer dropped** when the AI review reports the same rule there as the scanner. Neither is one it calls more serious.
-- **Text from a project can't add lines to a report.** The reason for an exception, or a file name, could contain a fake heading.
+- **Findings from the AI review are no longer dropped without a word.** This happened when the scanner had found the same rule nearby, or when the reviewer listed the finding under the wrong status. A finding that can't be backed up is still left out, but the report says where it was and what it said.
+- **Text from a project or a review can't add lines to a report.** The reason for an exception, a file name or a reviewer's message could contain a fake heading, or a code that clears the terminal.
+- **Passwords in file names** are hidden.
 - **Risk levels are the default, and lab marks are optional and experimental.** `grade` is now `report`, and marks need `--lab-marks`. `train` still reads grades saved by older versions. The website has a box to tick for marks.
 - **Passwords given with a short option,** such as `docker login -p`, are now also hidden in what a reviewer or a settings file says about them.
+
+Known limits: an ordinary word used as a password can still be shown, as in 0.4.2. A review, trace or baseline file with the wrong structure still stops the tool with a Python error.
 
 If your settings file is refused after upgrading, the message says what to change.
 

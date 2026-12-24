@@ -1,6 +1,5 @@
 """Turn a scan result into a terminal, Markdown or JSON report."""
 
-import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -10,9 +9,11 @@ from .model import CONFIDENCES, PACKS, RISKS, Finding, rules
 from .project import LeftOut
 from .redact import redact
 from .scanner import Dismissal, Result, by_risk
+from .wording import json_text, one_line, plural, prose, safe_code, without_password
 
 PLACES_SHOWN = 5
 FILES_SHOWN = 10
+CACHES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".ipynb_checkpoints"}
 HEADINGS = {
     "critical": "Critical: fix before anything else",
     "high": "High: fix before you submit",
@@ -32,30 +33,21 @@ def grouped(findings: list[Finding], risk: str) -> Iterator[tuple[str, list[Find
     )
 
 
-def one_line(text: str) -> str:
-    """Keep text from the project on one line and without control characters, so it can't change the report."""
-    return " ".join("".join(letter if letter.isprintable() else " " for letter in text).split())
-
-
-def safe_code(text: str) -> str:
-    """Show text from the project as plain code, so it can't change the report's layout."""
-    return "`" + one_line(text).replace("`", "'").replace("|", "/") + "`"
-
-
-def plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
-
-
 def risks_in(findings: list[Finding]) -> str:
     return ", ".join(f"{count} {risk}" for risk, count in by_risk(findings).items() if count)
 
 
-def also(finding: Finding) -> str:
-    """Name a few of the other files that share a problem."""
+def also(finding: Finding, name: Callable[[str], str] = one_line, *, show_all: bool = False) -> str:
+    """Name the other files that share a problem, or a few of them."""
     if not finding.also:
         return ""
-    more = f" and {len(finding.also) - 3} more" if len(finding.also) > 3 else ""
-    return f" Also in: {', '.join(finding.also[:3])}{more}."
+    shown = finding.also if show_all else finding.also[:3]
+    more = f" and {len(finding.also) - len(shown)} more" if len(finding.also) > len(shown) else ""
+    return f" Also in: {', '.join(name(without_password(path)) for path in shown)}{more}."
+
+
+def title(result: Result) -> str:
+    return one_line(without_password(result.root.name))
 
 
 def left_out_lines(left_out: LeftOut, *, show_all: bool = False, name: Callable[[str], str] = one_line) -> list[str]:
@@ -67,24 +59,40 @@ def left_out_lines(left_out: LeftOut, *, show_all: bool = False, name: Callable[
         more = f", and {len(items) - len(shown)} more (use --all to list them)" if len(items) > len(shown) else ""
         return ", ".join(shown) + more
 
+    def shown_name(path: str) -> str:
+        return name(without_password(path))
+
     lines = []
     for places, meaning in (
         (left_out.excluded, "left out by the exclude setting"),
         (left_out.supplied, "treated as supplied, so not judged as the author's work"),
     ):
         for place, files in places.items():
-            count = f"{plural(len(files), 'file')}: {some(map(name, files))}" if files else "no file has this name"
-            lines.append(f"{name(place)} is {meaning}. {count[0].upper()}{count[1:]}")
+            listed = f"{plural(len(files), 'file')}: {some(map(shown_name, files))}"
+            lines.append(f"{shown_name(place)} is {meaning}. {listed if files else 'It matches no file here'}")
     if left_out.unread:
-        files = some(f"{name(path)} ({why})" for path, why in left_out.unread.items())
+        files = some(f"{shown_name(path)} ({why})" for path, why in left_out.unread.items())
         lines.append(f"{plural(len(left_out.unread), 'file')} couldn't be read: {files}")
     if left_out.folders:
-        lines.append(f"Folders skipped because tools usually make them: {some(map(name, left_out.folders))}")
+        lines.append(f"Folders skipped because tools usually make them: {some(map(shown_name, left_out.folders))}")
+    if left_out.ignored:
+        others = [path for path in left_out.ignored if Path(path).name not in CACHES]
+        count = len(left_out.ignored) - len(others)
+        parts = [some(map(shown_name, others))] * bool(others) + [plural(count, "cache folder")] * bool(count)
+        lines.append(f"Not checked, because git ignores them: {', and '.join(parts)}")
+    if left_out.unparsed:
+        places = some(map(shown_name, left_out.unparsed))
+        count = len(left_out.unparsed)
+        what = "A piece of SQL" if count == 1 else f"{count} pieces of SQL"
+        lines.append(f"{what} couldn't be parsed, so some rules skipped {'it' if count == 1 else 'them'}: {places}")
     if left_out.not_opened:
         kinds = Counter(Path(path).suffix.lower() or Path(path).name for path in left_out.not_opened)
-        listed = ", ".join(f"{count} {name(kind)}" for kind, count in kinds.most_common())
+        listed = ", ".join(f"{count} {shown_name(kind)}" for kind, count in kinds.most_common())
         count = plural(len(left_out.not_opened), "file")
         lines.append(f"{count} not opened, because no check reads that kind: {listed}")
+    if left_out.history:
+        kinds = f"{', '.join(left_out.history[:-1])} and {left_out.history[-1]}"
+        lines.append(f"Old passwords weren't searched for in the git history of {kinds}")
     return lines
 
 
@@ -101,7 +109,11 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
             titles = [rules()[rule].title for rule, why in result.not_checked.items() if why == reason]
             lines.append(f"{plural(count, 'rule')} not built yet: {'; '.join(titles)}")
         else:
-            lines.append(f"{plural(count, 'rule')}: {one_line(reason)}")
+            lines.append(f"{plural(count, 'rule')}: {prose(reason) if name is safe_code else one_line(reason)}")
+    for item in result.unused:
+        line = f"The exception for {item.rule} in {name(without_password(item.path))} matches no finding"
+        person = one_line(redact(item.confirmed_by))
+        lines.append(f"{line}, so the confirmation by {name(person)} no longer counts" if person else line)
     if result.not_chosen:
         lines.append(f"{plural(result.not_chosen, 'rule')}: in categories you didn't choose")
     if unused := sorted(set(PACKS.values()) - result.packs):
@@ -112,46 +124,52 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
 
 def not_counted(result: Result) -> list[str]:
     """What the number of findings leaves out, for the top of a report."""
-    lines = []
-    if not result.files_read:
-        lines.append("No files were read, so this report says nothing about the project")
+    lines, left_out = [], result.left_out
+    if not result.files_judged:
+        lines.append("Any problems in the author's own work, because no files were read that count as theirs")
     waiting, settled = len(result.to_confirm), len(result.dismissed) - len(result.to_confirm)
     if waiting:
         still = "still needs a person to confirm it" if waiting == 1 else "still need a person to confirm them"
-        lines.append(f"{plural(waiting, 'dismissed critical finding')} {still}")
+        lines.append(f"{plural(waiting, 'serious finding')} dismissed, which {still}")
     if settled:
         lines.append(f"{plural(settled, 'finding')} dismissed with a reason, listed below")
     if result.known:
         lines.append(f"{plural(len(result.known), 'older finding')} hidden by the baseline: {risks_in(result.known)}")
-    if excluded := sum(map(len, result.left_out.excluded.values())):
-        lines.append(f"{plural(excluded, 'file')} left out by the exclude setting")
-    if result.left_out.unread:
-        lines.append(f"{plural(len(result.left_out.unread), 'file')} couldn't be read")
+    for count, what in (
+        (len(left_out.excluded_files), "left out by the exclude setting"),
+        (len(left_out.supplied_files), "treated as supplied, so not judged"),
+        (len(left_out.unread), "that couldn't be read"),
+    ):
+        if count:
+            lines.append(f"{plural(count, 'file')} {what}")
+    if left_out.folders:
+        lines.append(f"{plural(len(left_out.folders), 'folder')} skipped because of the name, such as build")
     return lines
 
 
 def dismissal_line(item: Dismissal, name: Callable[[str], str] = one_line) -> str:
     """One dismissed finding, with everything somebody needs to check the decision."""
     f = item.finding
+    message = prose(f.message) if name is safe_code else f.message
     line = (
-        f"{f.rule_id} {name(f.location)} ({f.effective_risk}, {f.confidence}): {f.message}."
-        f" Dismissed by {item.by}: {name(item.reason)}"
+        f"{f.rule_id} {name(without_password(f.location))} ({f.effective_risk}, {f.confidence}): {message}."
+        f"{also(f, name, show_all=True)} Dismissed by {item.by}: {name(item.reason)}"
     )
     if item.confirmed_by:
         line += f". Confirmed by {name(item.confirmed_by)}"
-    return f"{line}. Id: {f.fingerprint}" if item.needs_a_person else line
+    return f"{line}. Id: {f.id}" if item.needs_a_person else line
 
 
 TO_CONFIRM = (
-    "Critical findings that a settings file or an AI review dismissed. Open each one. If it's real, fix it. If it's a"
-    " false alarm, add an exception with its id and confirmed_by to the settings file."
+    "Critical findings and possible passwords that a settings file or an AI review dismissed. Open each one. If it's"
+    " real, fix it. If it's a false alarm, add an exception with its id and confirmed_by to the settings file."
 )
 
 
 def as_markdown(result: Result, *, show_all: bool = False) -> str:
     checked_by = " by the scan and the AI review" if result.reviewed else ""
     out = [
-        f"# Data hygiene report: {result.root.name}",
+        f"# Data hygiene report: {prose(title(result))}",
         "",
         f"**{plural(len(result.findings), 'finding')}{checked_by}:** {result.summary}."
         f" {plural(result.files_read, 'file')} read.",
@@ -173,14 +191,16 @@ def as_markdown(result: Result, *, show_all: bool = False) -> str:
             shown = places_shown(items, risk, show_all=show_all)
             for item in shown:
                 evidence = f" {safe_code(item.evidence)}" if item.evidence else ""
-                out.append(f"- {safe_code(item.location)} ({item.confidence}): {item.message}.{evidence}{also(item)}")
+                place = safe_code(without_password(item.location))
+                others = also(item, safe_code)
+                out.append(f"- {place} ({item.confidence}): {prose(item.message)}.{evidence}{others}")
             if len(items) > len(shown):
                 out.append(f"- and {len(items) - len(shown)} more places (use `--all` to list them)")
             out += ["", f"**Why it matters:** {rule.why}", "", f"**Fix:** {rule.fix}"]
     if settled := [item for item in result.dismissed if not item.needs_a_person]:
         out += ["", "## Dismissed findings", "", *(f"- {dismissal_line(item, safe_code)}" for item in settled)]
     if result.rejected:
-        out += ["", "## Review answers that didn't hold up", "", *(f"- {one_line(why)}" for why in result.rejected)]
+        out += ["", "## Review answers that didn't hold up", "", *(f"- {prose(why)}" for why in result.rejected)]
     out += ["", "## Not checked", ""]
     out += [f"- {line}" for line in limits(result, show_all=show_all, name=safe_code)]
     return "\n".join(out) + "\n"
@@ -192,7 +212,7 @@ def places_shown(items: list[Finding], risk: str, *, show_all: bool) -> list[Fin
 
 
 def as_terminal(result: Result, *, show_all: bool = False) -> str:
-    out = [f"{result.root.name}: {plural(len(result.findings), 'finding')} ({result.summary})"]
+    out = [f"{title(result)}: {plural(len(result.findings), 'finding')} ({result.summary})"]
     out += [f"  Not counted: {line}" for line in not_counted(result)] + [""]
     if result.to_confirm:
         out += ["NEEDS A PERSON TO CONFIRM", f"  {TO_CONFIRM}"]
@@ -205,12 +225,16 @@ def as_terminal(result: Result, *, show_all: bool = False) -> str:
             rule = rules()[rule_id]
             out.append(f"  {rule_id}  {rule.title}")
             shown = places_shown(items, risk, show_all=show_all)
-            out += [f"    - {one_line(f.location)} ({f.confidence}): {f.message}{also(f)}" for f in shown]
+            for f in shown:
+                place = one_line(without_password(f.location))
+                out.append(f"    - {place} ({f.confidence}): {f.message}.{also(f)}")
             if len(items) > len(shown):
                 out.append(f"    - and {len(items) - len(shown)} more places (use --all)")
             out += [f"    Why: {rule.why}", f"    Fix: {rule.fix}", ""]
     if settled := [item for item in result.dismissed if not item.needs_a_person]:
         out += ["DISMISSED FINDINGS", *(f"  - {dismissal_line(item)}" for item in settled), ""]
+    if result.rejected:
+        out += ["REVIEW ANSWERS THAT DIDN'T HOLD UP", *(f"  - {one_line(why)}" for why in result.rejected), ""]
     out.append("NOT CHECKED BY THIS SCAN")
     out += [f"  {line}" for line in limits(result, show_all=show_all)]
     return "\n".join(out) + "\n"
@@ -219,8 +243,9 @@ def as_terminal(result: Result, *, show_all: bool = False) -> str:
 def entry_for(f: Finding) -> dict:
     return {
         "rule": f.rule_id, "category": rules()[f.rule_id].category, "risk": f.effective_risk,
-        "confidence": f.confidence, "path": f.path, "line": f.line, "message": f.message,
-        "evidence": f.evidence, "also": list(f.also), "fingerprint": f.fingerprint,
+        "confidence": f.confidence, "path": without_password(f.path), "line": f.line, "message": f.message,
+        "evidence": f.evidence, "also": [without_password(path) for path in f.also], "fingerprint": f.fingerprint,
+        "id": f.id,
     }  # fmt: skip
 
 
@@ -232,11 +257,17 @@ def dismissed_entry(item: Dismissal) -> dict:
 
 
 def json_content(result: Result) -> dict:
+    left_out = result.left_out
+
+    def names(paths: Iterable[str]) -> list[str]:
+        return [without_password(path) for path in sorted(paths)]
+
     return {
         "tool_version": __version__,
-        "project": result.root.name,
+        "project": title(result),
         "reviewed": result.reviewed,
         "files_read": result.files_read,
+        "files_judged": result.files_judged,
         "counts": {risk: result.count(risk) for risk in RISKS},
         "findings": [entry_for(f) for f in result.findings],
         "dismissed": [dismissed_entry(item) for item in result.dismissed],
@@ -244,19 +275,23 @@ def json_content(result: Result) -> dict:
         "in_baseline_by_risk": by_risk(result.known),
         "not_checked": result.not_checked,
         "review_answers_dropped": result.rejected,
+        "unused_exceptions": [{"rule": item.rule, "path": without_password(item.path)} for item in result.unused],
         "left_out": {
-            "excluded": result.left_out.excluded,
-            "supplied": result.left_out.supplied,
-            "unread": result.left_out.unread,
-            "skipped_folders": sorted(result.left_out.folders),
-            "not_opened": result.left_out.not_opened,
+            "excluded": {without_password(place): names(files) for place, files in left_out.excluded.items()},
+            "supplied": {without_password(place): names(files) for place, files in left_out.supplied.items()},
+            "unread": {without_password(path): why for path, why in left_out.unread.items()},
+            "skipped_folders": names(left_out.folders),
+            "ignored_by_git": names(left_out.ignored),
+            "not_opened": names(left_out.not_opened),
+            "sql_not_parsed": names(left_out.unparsed),
+            "history_not_searched": left_out.history,
         },
         "git_problems": result.git_problems,
     }
 
 
 def as_json(result: Result, **_: bool) -> str:
-    return json.dumps(json_content(result), indent=2, ensure_ascii=False) + "\n"
+    return json_text(json_content(result))
 
 
 FORMATS = {"terminal": as_terminal, "markdown": as_markdown, "json": as_json}

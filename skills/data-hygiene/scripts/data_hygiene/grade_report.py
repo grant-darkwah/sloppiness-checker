@@ -4,9 +4,10 @@ from pathlib import Path
 
 from .grading import Category, reasons, totals
 from .project import LeftOut
-from .report import entry_for, left_out_lines, one_line, plural, safe_code
+from .report import entry_for, left_out_lines
 from .scanner import Result
 from .tracing import STATUSES, Requirement
+from .wording import one_line, plural, prose, safe_code, without_password
 
 UNTESTED = "This lab type has no real review behind it yet, so treat the points as a rough guess."
 
@@ -48,7 +49,7 @@ def marks_markdown(result: Result, categories: list[Category], lab: str) -> str:
     elif missing := [c.name for c in categories if not c.reason]:
         out += ["", f"The review gave no overall level for: {'; '.join(missing)}. Those come from the findings alone."]
     if result.to_confirm:
-        waiting = plural(len(result.to_confirm), "dismissed critical finding")
+        waiting = plural(len(result.to_confirm), "dismissed finding")
         out += ["", f"The worst case includes {waiting} that nobody has confirmed."]
     out += ["", "| Category | Expected | Worst case | Rules not checked |", "|---|---|---|---|"]
     for c in categories:
@@ -58,9 +59,9 @@ def marks_markdown(result: Result, categories: list[Category], lab: str) -> str:
         )
     out += ["", "### What decided each level", ""]
     for c in categories:
-        decided = ", ".join(f"{f.rule_id} {safe_code(f.location)}" for f in reasons(c)) or "nothing found"
-        judged = f" Reviewer's reason: {one_line(c.reason)}" if c.reason else ""
-        out.append(f"- **{c.name}:** {decided}.{judged}")
+        places = [f"{f.rule_id} {safe_code(without_password(f.location))}" for f in reasons(c)]
+        judged = f" Reviewer's reason: {prose(c.reason)}" if c.reason else ""
+        out.append(f"- **{c.name}:** {', '.join(places) or 'nothing found'}.{judged}")
     return "\n".join(out) + "\n"
 
 
@@ -73,7 +74,7 @@ def trace_markdown(
 ) -> str:
     words = {"met": "Met", "partly": "Partly met", "missing": "Missing", "not_checked": "Not checked"}
     counts = ", ".join(f"{sum(i.status == s for i in items)} {words[s].lower()}" for s in STATUSES)
-    out = [f"# Brief requirements: {name}", "", f"**{len(items)} requirements:** {counts}."]
+    out = [f"# Brief requirements: {prose(name)}", "", f"**{plural(len(items), 'requirement')}:** {counts}."]
     if not_found:
         out += ["", "## Files the brief names that aren't in the project", ""]
         out += [f"- {safe_code(file)}" for file in not_found]
@@ -84,11 +85,11 @@ def trace_markdown(
         for item in chosen:
             out.append(f"- {item.number}. {safe_code(item.text)}")
             if item.note:
-                out.append(f"  Note: {item.note}")
+                out.append(f"  Note: {prose(item.note)}")
             if item.evidence:
                 out.append(f"  Evidence: {', '.join(safe_code(place) for place in item.evidence)}")
     if rejected:
-        out += ["", "## Claims that didn't hold up", ""] + [f"- {one_line(reason)}" for reason in rejected]
+        out += ["", "## Claims that didn't hold up", ""] + [f"- {prose(reason)}" for reason in rejected]
     if lines := left_out_lines(left_out, show_all=True, name=safe_code):
         out += ["", "## Files not looked at in full", "", *(f"- {line}" for line in lines)]
     return "\n".join(out) + "\n"
@@ -97,7 +98,7 @@ def trace_markdown(
 def train_markdown(source: Path, outcome: dict) -> str:
     total = len(outcome["same_file_and_category"]) + len(outcome["same_file_other_category"]) + len(outcome["missed"])
     out = [
-        f"# What the real review teaches: {source.stem}",
+        f"# What the real review teaches: {one_line(source.stem)}",
         "",
         f"Real total: -{outcome['real_total']:.2f}. Expected: -{outcome['expected_total']:.2f}. "
         f"Worst case: -{outcome['worst_total']:.2f}.",
@@ -127,6 +128,6 @@ def train_markdown(source: Path, outcome: dict) -> str:
     if off:
         out += ["", "## Levels more than one step out", ""] + [f"- {name}" for name in off]
     if outcome["problems"]:
-        out += ["", "## Problems reading the review", ""] + [f"- {problem}" for problem in outcome["problems"]]
+        out += ["", "## Problems reading the review", ""] + [f"- {prose(problem)}" for problem in outcome["problems"]]
     out += ["", "Nothing has been changed. Each rule, question or level change is yours to approve."]
     return "\n".join(out) + "\n"

@@ -65,18 +65,18 @@ def grade(result: Result, levels: dict[str, tuple[int, str]] | None = None) -> l
         expected = max((suggested_level(f) for f in likely), default=0)
         worst = max((suggested_level(f) for f in found), default=0)
         serious = {f.rule_id for f in found if suggested_level(f) > 1}
-        unconfirmed = any(rules()[item.finding.rule_id].category == name for item in result.to_confirm)
-        if len(serious) > 1 or unconfirmed:
+        if len(serious) > 1:
             worst = 3
+        waiting = [item.finding for item in result.to_confirm if rules()[item.finding.rule_id].category == name]
         judged, reason = (levels or {}).get(name, (None, ""))
         if judged is not None:
             critical = any(f.effective_risk == "critical" for f in likely)
             pointed_to = max(expected, worst)
             expected = 3 if critical else judged
             worst = min(3, expected + 1) if pointed_to > expected else expected
-            worst = 3 if unconfirmed else worst
         unanswered = [rule for rule in result.not_checked if rules()[rule].category == name]
-        categories.append(Category(name, expected, max(expected, worst), found, unanswered, reason))
+        worst = max([expected, worst, *map(suggested_level, waiting)])
+        categories.append(Category(name, expected, worst, found, unanswered, reason))
     return categories
 
 

@@ -61,7 +61,7 @@ Results are saved in `~/data-hygiene-reviews/`.
 To install the skill, or move it to another version, run this from here with a released version:
 
 ```bash
-tools/install.sh v0.4.2
+tools/install.sh v0.5.0
 ```
 
 It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
@@ -72,9 +72,10 @@ It puts each version in its own folder in `~/.local/share/data-hygiene-versions`
 
 A project's own settings can leave files out or dismiss findings, so every report says so near the top, and gives the details below:
 
-- **Files:** excluded, supplied by the lab, or not readable, each with the reason. A setting that would cover the whole project is refused.
+- **Files:** excluded, supplied by the lab, ignored by git, missing or not readable, each with the reason. A setting that would cover the whole project is refused.
+- **Parts it couldn't check:** pieces of SQL it can't read, and the kinds of file whose git history isn't searched for old passwords.
 - **Dismissed findings:** the rule, file, line and reason, and whether the settings file or the AI review dismissed it.
-- **Dismissed critical findings:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name.
+- **Dismissed critical findings and possible passwords:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name. If that line changes later, it needs confirming again.
 - **Findings hidden by a baseline:** how many, and how many of them are critical.
 
 `skills/data-hygiene/SKILL.md` shows the settings.
