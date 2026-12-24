@@ -386,7 +386,7 @@ def select_star(project: Project) -> Iterator[Finding]:
     found = []
     models = {model.path for _, model in each_model(project)}
     for item in statements(project):
-        if item.tree is None or EXPLORING.search(item.path):
+        if EXPLORING.search(item.path) or not re.search(r"(?i)\bSELECT\b", item.code) or item.tree is None:
             continue
         for select in item.tree.find_all(exp.Select):
             # Selecting everything from an earlier step of the same query is fine.

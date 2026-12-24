@@ -8,15 +8,19 @@ from pathlib import Path
 
 from . import sqltext, yamltext
 from .checks import covered_rules, run_checks
+from .checks.governance import secrets_in_files
 from .model import RISKS, Finding, rules, seal_of
 from .project import SUPPLIED_FOLDERS, LeftOut, Project, SourceFile
-from .redact import NO_VALUES, redact, redact_reason
-from .secret_lines import quote
+from .redact import HIDDEN, NO_VALUES, SecretValues, redact, redact_reason
+from .secret_lines import is_unusual, quote
 from .settings import SETTINGS_NAME, Exemption, Settings
 from .wording import one_line
 
-NEEDS_SQL_PARSER = ("COR-07", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04")
-NEEDS_YAML_READER = tuple(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11))
+NEEDS_SQL_PARSER = ("COR-07", "COR-21", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04", "DBT-16")
+NEEDS_YAML_READER = (
+    *(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11)),
+    *(f"GHA-{number:02}" for number in range(2, 10)),
+)
 
 
 CHECK_FAILED = "the check failed"
@@ -33,7 +37,7 @@ class Dismissal:
 
     @property
     def needs_a_person(self) -> bool:
-        return self.finding.is_grave and not self.confirmed_by
+        return self.finding.is_grave and not self.finding.on_trial and not self.confirmed_by
 
 
 @dataclass
@@ -42,6 +46,7 @@ class Result:
 
     root: Path
     findings: list[Finding] = field(default_factory=list)
+    trial: list[Finding] = field(default_factory=list)  # from new checks, so shown but never counted
     dismissed: list[Dismissal] = field(default_factory=list)
     known: list[Finding] = field(default_factory=list)
     not_checked: dict[str, str] = field(default_factory=dict)
@@ -97,8 +102,9 @@ def scan(
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
     unique = {(f.rule_id, f.path, f.line, f.message): f for f in raw}
     files, seen, used = {file.label: file for file in [*project.files, *project.cells]}, Counter(), []
+    known = known_secrets(project)
     for finding in sorted(unique.values(), key=Finding.sort_key):
-        safe = without_secrets(finding, files.get(finding.path))
+        safe = without_secrets(finding, files.get(finding.path), known)
         seen[safe.fingerprint] += 1
         safe = replace(safe, twin=seen[safe.fingerprint] - 1)
         covering = [item for item in settings.exemptions if item.covers(safe)]
@@ -108,6 +114,8 @@ def scan(
             reason = redact_reason(exemption.reason, project.secret_values)
             person = redact(exemption.confirmed_by, project.secret_values) if exemption.id == safe.id else ""
             result.dismissed.append(Dismissal(safe, one_line(reason), "the settings file", one_line(person)))
+        elif safe.on_trial:
+            result.trial.append(safe)
         elif baseline and not baseline.isdisjoint((safe.id, safe.fingerprint)):  # before 0.5.0 the id was shorter
             result.known.append(safe)
         else:
@@ -126,9 +134,16 @@ def scan(
     return result
 
 
-def without_secrets(finding: Finding, file: SourceFile | None) -> Finding:
+def known_secrets(project: Project) -> SecretValues:
+    """The passwords found in any file, to hide them in what's quoted from the other files too."""
+    list(secrets_in_files(project))
+    return SecretValues(frozenset(value for value in project.__dict__["_known_secrets"] if is_unusual(value)))
+
+
+def without_secrets(finding: Finding, file: SourceFile | None, known: SecretValues) -> Finding:
     evidence = file.quote(finding.evidence, finding.line) if file else quote(finding.evidence)
-    message = one_line(redact(finding.message, file.secret_values if file else NO_VALUES))
+    evidence = evidence if evidence == HIDDEN else redact(evidence, known)
+    message = one_line(redact(redact(finding.message, file.secret_values if file else NO_VALUES), known))
     seal = finding.seal
     if finding.is_grave and not seal:
         # A finding without a line is about the whole file.

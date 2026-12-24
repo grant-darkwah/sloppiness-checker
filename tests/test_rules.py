@@ -128,12 +128,16 @@ class Pipelines(unittest.TestCase):
         with project(GOOD) as folder:
             result = scan(folder)
         self.assertEqual([f"{f.rule_id} {f.message}" for f in result.findings if f.effective_risk != "low"], [])
-        self.assertEqual((result.left_out.unread, result.packs), ({}, {"dbt", "Airflow"}))
+        self.assertEqual((result.left_out.unread, result.packs), ({}, {"dbt", "Airflow", "GitHub Actions"}))
+
+    def test_a_good_pipeline_breaks_none_of_the_new_rules(self):
+        with project(GOOD) as folder:
+            self.assertEqual([f"{f.rule_id} {f.message}" for f in scan(folder).trial], [])
 
     def test_other_projects_are_not_told_about_dbt(self):
         with project({"a.py": "total = 1\n"}) as folder:
             result = scan(folder)
-        self.assertFalse([rule for rule in result.not_checked if rule.startswith(("DBT", "AIR"))])
+        self.assertFalse([rule for rule in result.not_checked if rule.startswith(("DBT", "AIR", "PBI", "GHA"))])
 
     def test_line_numbers_survive_templates(self):
         text = "{{ config(\n    materialized='table'\n) }}\n\nselect *\nfrom {{\n    ref('a')\n}}\nwhere x = 1\n"

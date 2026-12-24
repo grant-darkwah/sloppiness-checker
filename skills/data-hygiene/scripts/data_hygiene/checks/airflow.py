@@ -81,9 +81,14 @@ def is_off(value: ast.AST) -> bool:
     return isinstance(value, ast.Constant) and value.value in (0, None, False)
 
 
+DOES_NOTHING = ("DummyOperator", "EmptyOperator")
+
+
 def tasks(file: SourceFile) -> Iterator[tuple[ast.AST, str, ast.Call | None]]:
-    """Every task: (where it is, its name, the call holding its settings)."""
+    """Every task that does something: (where it is, its name, the call holding its settings)."""
     for node in ast.walk(parse(file)):
+        if isinstance(node, ast.Call) and called(node).rsplit(".", 1)[-1] in DOES_NOTHING:
+            continue
         if isinstance(node, ast.Call) and called(node).endswith(("Operator", "Sensor")):
             named = next(
                 (w.value.value for w in node.keywords if w.arg == "task_id" and isinstance(w.value, ast.Constant)), ""

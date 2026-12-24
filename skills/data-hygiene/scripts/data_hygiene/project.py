@@ -26,8 +26,10 @@ DATA_SUFFIXES = {".csv", ".tsv", ".parquet", ".avro", ".orc", ".jsonl", ".ndjson
 TEXT_SUFFIXES = {
     ".py", ".sql", ".sh", ".bash", ".md", ".txt", ".log", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
     ".json", ".ipynb", ".example", ".sample", ".template", ".env", ".dbml", ".dbdiagram", ".properties",
-    ".tf", ".xml", ".html", ".css", ".js", "",
+    ".tf", ".tfvars", ".xml", ".html", ".css", ".js", ".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pq", ".dax", "",
 }  # fmt: skip
+POWER_BI_SUFFIXES = {".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pbix", ".pbit"}
+WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 
 
 def covering(path: str, places: Iterable[str]) -> str | None:
@@ -84,6 +86,7 @@ class SourceFile:
     text: str
     cell: int = 0
     outputs: str = ""
+    whole: str = ""  # a notebook cell with its commands such as !curl, which the other checks don't read
 
     @cached_property
     def lines(self) -> list[str]:
@@ -309,9 +312,9 @@ class Project:
                     self.cells.append(SourceFile(path, "", cell=number, outputs=source))
                     continue
                 # Notebook commands such as %pip or !ls are not Python; blank them but keep line numbers.
-                source = re.sub(r"(?m)^\s*[%!].*$", "", source)
+                whole, source = source, re.sub(r"(?m)^\s*[%!].*$", "", source)
                 outputs = "\n".join(strings_in(cell.get("outputs", [])))
-                self.cells.append(SourceFile(path, source, cell=number, outputs=outputs))
+                self.cells.append(SourceFile(path, source, cell=number, outputs=outputs, whole=whole))
         except (ValueError, KeyError, TypeError, AttributeError):
             self.left_out.unread[path] = "the notebook is damaged"
 
@@ -368,7 +371,15 @@ class Project:
             used.add("dbt")
         if any(re.search(r"(?m)^\s*(?:from|import)\s+airflow\b", file.text) for file in self.python):
             used.add("Airflow")
+        if any(Path(path).suffix.lower() in POWER_BI_SUFFIXES for path in self.paths):
+            used.add("Power BI")
+        if any(WORKFLOW.fullmatch(path) for path in self.paths):
+            used.add("GitHub Actions")
         return used
+
+    @cached_property
+    def workflows(self) -> list[SourceFile]:
+        return [file for file in self._own((".yml", ".yaml")) if WORKFLOW.fullmatch(file.path)]
 
     @cached_property
     def compose(self) -> list[SourceFile]:

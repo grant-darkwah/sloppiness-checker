@@ -3,7 +3,8 @@
 import json
 import re
 
-from .redact import HIDDEN, SENSITIVE_NAME, find_secrets, redact
+from .password_finder import find_secrets
+from .redact import HIDDEN, SENSITIVE_NAME, redact
 
 PASSWORD_IN_NAME = re.compile(rf"{SENSITIVE_NAME}[\w.-]{{0,20}}=")
 LOGIN_IN_NAME = re.compile(r":[^:@/\s]+@")
@@ -12,6 +13,12 @@ LOGIN_IN_NAME = re.compile(r":[^:@/\s]+@")
 def one_line(text: str) -> str:
     """One line with nothing invisible in it, so it can't add a line, a heading or a terminal command."""
     return " ".join("".join(letter if letter.isprintable() else stand_in(letter) for letter in text).split())
+
+
+def some(names: list[str], most: int = 4) -> str:
+    """The first few names, and how many more there are."""
+    left = len(names) - most
+    return ", ".join(names[:most]) + (f" and {left} more" if left > 0 else "")
 
 
 def stand_in(letter: str) -> str:

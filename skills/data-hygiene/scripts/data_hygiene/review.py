@@ -75,7 +75,7 @@ def blank_review(result: Result, left_out: list[str], *, lab_marks: bool = False
                 "id": f.fingerprint, "rule": f.rule_id, "risk": f.effective_risk, "place": without_password(f.location),
                 "message": f.message, "verdict": "", "reason": "",
             }
-            for f in result.findings
+            for f in [*result.findings, *result.trial]
         ],
         "extra_findings": [],
     }  # fmt: skip
@@ -215,13 +215,14 @@ def repeats(new: Finding, old: Finding) -> bool:
 
 def combine(result: Result, review: Review) -> Result:
     """Add the review's findings to the scan's, and set aside its false alarms, where a reader can still see them."""
-    kept, dismissed, rejected = [], list(result.dismissed), list(review.rejected)
-    for finding in result.findings:
+    kept, trial, dismissed, rejected = [], [], list(result.dismissed), list(review.rejected)
+    for finding in [*result.findings, *result.trial]:
         if reason := review.false_alarms.get(finding.fingerprint):
             dismissed.append(Dismissal(finding, reason, "the AI review"))
+        elif finding.fingerprint in review.confirmed:  # a new check counts too, once a reviewer agrees with it
+            kept.append(replace(finding, confidence="certain"))
         else:
-            sure = finding.fingerprint in review.confirmed
-            kept.append(replace(finding, confidence="certain") if sure else finding)
+            (trial if finding.on_trial else kept).append(finding)
     known = {item.finding.fingerprint for item in dismissed}
     unmatched = [what for mark, what in review.alarms if mark not in known]
     rejected += [f"{what}. This false alarm matches no finding in this scan" for what in unmatched]
@@ -232,6 +233,6 @@ def combine(result: Result, review: Review) -> Result:
     unanswered = {rule: why for rule, why in result.not_checked.items() if rule not in review.answered}
     not_checked = {**unanswered, **review.not_checked, **failed}
     return replace(
-        result, findings=sorted(kept, key=Finding.sort_key), dismissed=dismissed, not_checked=not_checked,
-        rejected=rejected, repeated=repeated, reviewed=True,
+        result, findings=sorted(kept, key=Finding.sort_key), trial=trial, dismissed=dismissed,
+        not_checked=not_checked, rejected=rejected, repeated=repeated, reviewed=True,
     )  # fmt: skip

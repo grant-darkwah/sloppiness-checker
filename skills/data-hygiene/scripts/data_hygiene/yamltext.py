@@ -42,7 +42,7 @@ def read_yaml(project: Project, file: SourceFile) -> Mapping:
         content = None
         try:
             content = yaml.load(file.text, Loader=Loader)  # noqa: S506 - built on SafeLoader
-        except (yaml.YAMLError, ValueError, RecursionError):
+        except (yaml.YAMLError, ValueError, RecursionError, IndexError, KeyError, AttributeError, TypeError):
             project.left_out.unread.setdefault(file.path, "its YAML can't be read")
         file.__dict__["_yaml"] = content if isinstance(content, Mapping) else Mapping()
     return file.__dict__["_yaml"]

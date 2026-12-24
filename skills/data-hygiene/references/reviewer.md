@@ -21,6 +21,8 @@ Most costly problems show up only when two places are compared. Go through these
 - **Code against documents.** Does the code do what the README and the comments say?
 - **Reruns and failures.** Follow the pipeline twice in your head, then once with a crash in the middle.
 - **Personal data.** Who is named, what is spelled out, and does any rule on access or deletion say how it's enforced?
+- **Tests against code.** Which steps that change data have no test? Does anything run the tests, and does a failure stop the release?
+- **Reports against data.** In a Power BI model, do the measures count what their names say, and do the report's figures match the source?
 - **Endings.** Does any file stop mid-sentence, or miss a section that the others have?
 
 ## 3. Answer

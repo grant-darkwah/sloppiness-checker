@@ -12,7 +12,8 @@ from examples import EXAMPLES, FAKE_VALUE
 from helpers import commit, git, project, run, write
 
 from data_hygiene.checks import registry
-from data_hygiene.redact import SECRET_PATTERNS, find_secrets, redact
+from data_hygiene.password_finder import find_secrets
+from data_hygiene.redact import SECRET_PATTERNS, redact
 from data_hygiene.report import FORMATS
 from data_hygiene.scanner import load_baseline, save_baseline, scan
 from data_hygiene.settings import SettingsError, load_settings
@@ -67,6 +68,18 @@ class Secrets(unittest.TestCase):
             "AWS access key": "AKIA" + "Z7Q2" * 4, "GitHub token": "ghp_" + "a1B2" * 9, "Slack token": "xoxb-" + "12ab" * 4,
             "Google key": "AIza" + "a1B2c" * 7, "AI service key": "sk-" + "a1B2" * 6,
             "private key": "-----BEGIN " + "PRIVATE KEY-----", "password in a URL": f"postgresql://shop:{FAKE_VALUE}@db/shop",
+            "Slack webhook": "https://hooks.slack" + ".com/services/T" + "Z7Q2/" * 8, "Google sign-in secret": "GOC" + "SPX-" + "a1B2" * 7,
+            "GitLab token": "glp" + "at-" + "a1B2" * 5, "Databricks token": "da" + "pi" + "a1b2" * 8, "dbt Cloud token": "db" + "tc_" + "a1B2" * 9,
+            "Azure storage key": "Account" + "Key=" + "a1B/" * 21 + "a1==", "Azure shared link": "https://a.example/raw?sv=2" + "&sig=" + "a1B2" * 11,
+            "Azure app secret": "a1B8" + "Q~" + "a1B2" * 8, "signed login token": "ey" + "Ja1B2a1B2a1.ey" + "Ja1B2a1B2a1." + "a1B2" * 8,
+            "Stripe key": "sk_" + "live_" + "a1B2" * 6, "Hugging Face token": "h" + "f_" + "a1B2" * 8 + "aB", "SendGrid key": "S" + "G." + "a1B2" * 5 + "aB." + "a1B2" * 10 + "aB1",
+            "npm token": "np" + "m_" + "a1B2" * 9, "PyPI token": "py" + "pi-AgE" + "a1B2" * 15, "DigitalOcean token": "do" + "p_v1_" + "a1b2" * 16,
+            "Telegram bot token": "123456789" + ":AA" + "a1B2" * 8 + "c", "PlanetScale password": "psc" + "ale_pw_" + "a1B2" * 10,
+            "Doppler token": "d" + "p.st.prd." + "a1B2" * 10, "Grafana token": "gl" + "sa_" + "a1B2" * 8 + "_a1b2c3d4", "Airtable token": "p" + "at" + "a1B2" * 3 + "aB." + "a1b2" * 16,
+            "Postman key": "PM" + "AK-" + "a1b2" * 6 + "-" + "a1b2" * 8 + "a1", "New Relic key": "NR" + "AK-" + "A1B" * 9, "Linear key": "lin_" + "api_" + "a1B2" * 10,
+            "Vault token": "hv" + "s." + "a1B2" * 24, "Docker Hub token": "dck" + "r_pat_" + "a1B2" * 7, "Notion token": "nt" + "n_" + "a1B2" * 11,
+            "Supabase key": "sb_" + "secret_" + "a1B2" * 6, "Discord webhook": "https://dis" + "cord.com/api/web" + "hooks/" + "123456" * 3 + "/" + "a1B2" * 17,
+            "login token": '"Authorization": "Bearer ' + "a1B2" * 5 + '"', "password in a login": f'auth=("etl", "{FAKE_VALUE}")', "password in a command": f"mysqldump -u etl -p{FAKE_VALUE} shop",
         }  # fmt: skip
         self.assertEqual(set(examples), set(SECRET_PATTERNS))
         for kind, text in examples.items():
