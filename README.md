@@ -8,7 +8,12 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
 - **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. Use the scanner alone if you aren't allowed to share the code.
 
-A line that names a password, or looks like a login, is never quoted unless everything on it is known to be harmless. The report gives only its file and line number. No tool can recognise every secret, such as an ordinary word used as a password in a sentence, so read a report before you share it.
+Reports are built to keep passwords out, in two ways:
+
+- A line that names a password, or looks like a login, isn't quoted. You get its file and line number instead.
+- Anything that looks like a generated key is hidden wherever it appears.
+
+**This isn't a guarantee.** A password that's an ordinary word can still slip through when nothing near it says it's a password, such as `connect_db etl sunshine`. Read a report before you share it, and use generated passwords.
 
 ## Set up
 

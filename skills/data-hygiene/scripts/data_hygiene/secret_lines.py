@@ -5,6 +5,7 @@ unless everything on it is known to be harmless. The report still gives its file
 """
 
 import re
+from functools import lru_cache
 
 from .redact import (
     CUT_SHORT,
@@ -22,22 +23,30 @@ from .redact import (
     redact,
 )  # fmt: skip
 
-LINES_AFTER = 12
+LINES_AFTER = 40
+LONGEST_NAMED_LINE = 500  # a longer line that names a password is hidden without looking closer
 KEY_LINES = 120
 SEED_LINES = 200
 # Logins that don't name a password: commands, calls and links that take one directly.
 LOGIN = re.compile(
     r"""(?ix)
     \bauth\s?=\s?[(\[] | (?:basic|digest)auth\s?\( | \b(?:fernet|minio)\s?\( | \bjwt\.\w+\( | \bhmac\.new\( | \.login\(
+    | \burl\.create\( | requirepass | masterauth | \w_auth['"]?\s?[:=] | \bmc\s+(?:alias|config)\b
+    | \b(?:kinit|lftp)\b
+    | \bairflow\s+(?:users|connections)\b | \binsert\s+into\s+[\w."]{0,80}(?:user|account|login|credential|member)
+    | (?<![\w/.:@-])\w{1,60}/[^\s/'"@]{3,60}@(?!v?\d)[\w.-]+
     | connect\w*\(\s{0,5}[bfru]{0,2}['"][^'"]{0,200}['"]\s{0,5},\s{0,5}[bfru]{0,2}['"]
-    | \b(?:sshpass|mysql\w*|mariadb[\w-]*|snowsql|sqlcmd|bcp|mongo\w*|beeline|redis-cli|clickhouse-client|twine|helm
-        |smbclient|az|keytool|ldapsearch|sqoop|impala-shell|(?:docker|podman)\s+login)\b.{0,500}?\s-{1,2}[apw]
+    | \b(?:sshpass|mysql\w*|mariadb[\w-]*|snowsql|sqlcmd|bcp|mongo\w*|beeline|redis-cli|clickhouse-client|twine
+        |helm|cqlsh|smbclient|az|keytool|ldapsearch|sqoop|impala-shell|(?:docker|podman)\s+login)\b.{0,500}?[\s'"]-{1,2}[apw]
     | (?:^|\s)(?:-[a-z]{0,8}u|--user)[\s=]{0,3}['"]?[^\s:'"=]{1,200}:\S
     | \b(?:sqlplus|expdp|impdp|sqlldr)\s+\S*/\S | \bsudo\s.{0,200}?-S\b | password-stdin | \bchpasswd\b | with-token
-    | hooks\.slack\.com | /webhooks?/ | webhook\.office\.com | logic\.azure\.com
+    | https?://[^\s/'"]+@ | hooks\.slack\.com | /webhooks?/ | webhook\.office\.com | logic\.azure\.com
     | [?&;](?:\w{0,20}key|code|app_?id|sig|signature|auth|access)= | \bapp_?id['"]?\s?[:=]
     | \b(?:x-auth|x-\w{1,20}-key)[\w-]{0,20}['"]?\s?[:,=] | \b_?auth['"]?\s?[:=]\s?['"]
     """
+)
+OPENS_LOGIN = re.compile(
+    r"(?i)(?:\bauth\s?=\s?[(\[]|auth\s?\(|\b(?:fernet|minio)\s?\(|connect\w*\(|\.login\(|url\.create\(|jwt\.\w+\()\s*$"
 )
 ADDRESS_LOGIN = re.compile(r"://(?P<login>\S{0,1000})@")
 # What may stand on a line that names a password, without the line being hidden.
@@ -53,37 +62,49 @@ HARMLESS = tuple(
         rf"(?i)(?<![\w./-])[\w./-]{{0,120}}{SENSITIVE_NAME}[\w-]{{0,40}}\.(?:md|py|sql|ya?ml|json|txt|sh|toml|env|csv)\b",
         rf"(?i){SENSITIVE_NAME}\w{{0,40}}\s+(?:n?varchar|text|char|string|bytea)\b(?:\(\d+\))?",
         rf"\b(?:def|class|import|from)\s[\w., ]{{0,80}}{SENSITIVE_NAME}[\w, ]{{0,80}}",
-        rf"{SENSITIVE_NAME}\w{{0,40}}\s?:\s?(?:str|bytes)\b(?:\s?\|\s?None)?|->\s?\w+",
+        rf"{SENSITIVE_NAME}\w{{0,40}}\s?:\s?(?:str|bytes)\b(?:\s?\|\s?None)?|\)\s?->\s?\w+",
         r"(?<=[A-Za-z])'(?=[a-z])",  # isn't, project's
     )
 )
-COULD_BE_A_VALUE = re.compile(r"['\"`=]|:\s*\S|\d{4}|>\s*[^\s<]")
+COULD_BE_A_VALUE = re.compile(r"['\"`=]|:\s*\S|\d{4}|>\s*[^\s<]|\s[-–—]\s")
+# Words after a line's code, or a password-like file being written, can give the value however harmless the code is.
+TELLS_MORE = re.compile(rf"\S\s+(?:#|--|//)\s*\w|>\s*\S{{0,100}}{SENSITIVE_NAME}")
+STATED = re.compile(rf"(?i)\b(?:is|was|use|uses|using)\s+(?!{ORDINARY}\b[^\w]*(?:\s|$))\S")
 NEXT_WORD = re.compile(
-    rf"{SENSITIVE_NAME}\w{{0,40}}[^\w\s]?\s+(?:(?:is|was|to|are|as)\s+)?(?!(?i:{ORDINARY})\b[^\w]*(?:\s|$))\S"
+    rf"{SENSITIVE_NAME}[\w.-]{{0,60}}[^\w\s]?\s+(?:(?:is|was|to|are|as)\s+)?(?!(?i:{ORDINARY})\b[^\w]*(?:\s|$))\S"
 )
 STARTS_CODE = re.compile(r"\s*(?:async\s+)?(?:def|class|if|elif|else|for|while|with|try|except|return|import|from)\b")
 OPENS = re.compile(r"(?:[(\[{=:+\\|>]|[|>][+-])\s*$")
 NAME_THEN_COMMA = re.compile(rf"['\"][\w.{{}}$-]{{0,60}}{SENSITIVE_NAME}[\w.{{}}$-]{{0,60}}['\"]\s*,\s*$")
 NAME_AT_END = re.compile(rf"{SENSITIVE_NAME}\w{{0,40}}\s*$")
 NAME_IS_A_VALUE = re.compile(
-    rf"(?i)\b(?:name|key|variable|parameter|property|id)['\"]?\s?[:=]\s?['\"]?[\w.-]{{0,60}}{SENSITIVE_NAME}"
+    rf"(?i)\b(?:name|key|variable|parameter|property|id)['\"]?\s{{0,20}}[:=]\s{{0,20}}['\"]?[\w./-]{{0,80}}{SENSITIVE_NAME}"
 )
 GIVES_VALUE = re.compile(r"(?i)\b(?:value|default|content)\b")
-TABLE_RULE = re.compile(r"[\s|:-]*-[\s|:-]*")
+TABLE_RULE = re.compile(r"[\s|:+-]*-[\s|:+-]*")
+COLUMN_NAMES = re.compile(r"\s*['\"]?\w+['\"]?(?:\s?[,;\t]\s?['\"]?\w+['\"]?)+\s*")
 PARTS = re.compile(r"[^\s'\"`,;()\[\]{}<>=]+")
 
 
+@lru_cache(maxsize=20_000)
+def names_secret(text: str) -> bool:
+    return NAMED.search(text) is not None
+
+
+@lru_cache(maxsize=20_000)
 def may_hold_secret(line: str) -> bool:
     """Whether a password could be on this line. When in doubt, the answer is yes."""
-    if len(line) > LONGEST_LINE:
+    if len(line) > LONGEST_LINE or (len(line) > LONGEST_NAMED_LINE and names_secret(line)):
         return True
     line = line.replace('\\"', '"').replace("\\'", "'")
     if LOGIN.search(line) or CUT_SHORT[0].search(line) or "PRIVATE KEY" in line:
         return True
     if (address := ADDRESS_LOGIN.search(line)) and not harmless_login(address["login"]):
         return True
-    if not NAMED.search(line):
+    if not names_secret(line):
         return False
+    if TELLS_MORE.search(line) or STATED.search(line):
+        return True
     for pattern in HARMLESS:
         line = pattern.sub(" ", line)
     return COULD_BE_A_VALUE.search(line) is not None or NEXT_WORD.search(line) is not None
@@ -101,6 +122,16 @@ def indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def deeper(lines: list[str], index: int) -> range:
+    """This line and the ones below it that are indented further."""
+    end, depth, last = index, indent(lines[index]), len(lines) - 1
+    while end < last and end - index < LINES_AFTER:
+        if lines[end + 1].strip() and indent(lines[end + 1]) <= depth:
+            break
+        end += 1
+    return range(index, end + 1)
+
+
 def lines_beside(lines: list[str], index: int) -> range:
     """The lines around this one that could hold the value it names. Both count from 0."""
     line, last = lines[index], len(lines) - 1
@@ -113,13 +144,30 @@ def lines_beside(lines: list[str], index: int) -> range:
         return range(index, index + 1)
     if "PRIVATE KEY" in line and "BEGIN" in line:
         return until(re.compile("-----END"), KEY_LINES)
-    if not NAMED.search(line):
+    if OPENS_LOGIN.search(line):
+        return deeper(lines, index)
+    if re.match(r"(?i)\s*insert\s+into\b", line):
+        statement = until(re.compile(r";\s*(?:--.*)?$"), SEED_LINES)
+        columns = "\n".join(lines[index : index + 40])[:4000]
+        return statement if names_secret(columns) or LOGIN.search(line) else range(index, index)
+    if not names_secret(line):
         return range(index, index)
-    if re.search(r"(?i)\bvalues\b", "\n".join(lines[index : index + 4])):
-        return until(re.compile(r";\s*(?:--.*)?$"), SEED_LINES)
+    if "</name>" in line:
+        return until(re.compile("</value>|</property>"), LINES_AFTER)
+    if re.match(r"\s*kind:\s*Secret\b", line):
+        return until(re.compile("^---"), SEED_LINES)
+    if re.match(r"\s*\[[^\]]*\]\s*$", line):  # a section of a settings file, such as [credentials]
+        end = next((n for n in range(index + 1, last + 1) if lines[n].lstrip().startswith("[")), last + 1)
+        return range(index, end)
+    if COLUMN_NAMES.fullmatch(line):
+        size = len(re.findall(r"[,;\t]", line))
+        end = index
+        while end < last and size and len(re.findall(r"[,;\t]", lines[end + 1])) == size:
+            end += 1
+        return range(index, end + 1)
     if "|" in line and index < last and TABLE_RULE.fullmatch(lines[index + 1]):
         end = index
-        while end < last and "|" in lines[end + 1]:
+        while end < last and lines[end + 1].strip() and ("|" in lines[end + 1] or TABLE_RULE.fullmatch(lines[end + 1])):
             end += 1
         return range(index, end + 1)
     if NAME_IS_A_VALUE.search(line):  # name: DB_PASSWORD, with its value on another line of the same item
@@ -135,14 +183,15 @@ def lines_beside(lines: list[str], index: int) -> range:
         return range(start, end + 1)
     if STARTS_CODE.match(line) and line.rstrip().endswith(":"):
         return range(index, index)
-    if NAME_THEN_COMMA.search(line) or NAME_AT_END.search(line):
+    if NAME_THEN_COMMA.search(line):  # the other arguments of the same call
+        end, depth = index, indent(line)
+        while end < last and end - index < LINES_AFTER and lines[end + 1].strip() and indent(lines[end + 1]) >= depth:
+            end += 1
+        return range(index, max(end, min(last, index + 1)) + 1)
+    if NAME_AT_END.search(line):
         return range(index, min(last, index + 1) + 1)
     if OPENS.search(line):
-        end, depth = index, indent(line)
-        while end < last and end - index < LINES_AFTER:
-            if lines[end + 1].strip() and indent(lines[end + 1]) <= depth:
-                break
-            end += 1
+        end = deeper(lines, index).stop - 1
         if end == index and line.rstrip().endswith(("=", "+", "\\", "(")):
             end = min(last, index + 1)
         return range(index, end + 1)
@@ -153,8 +202,15 @@ def hidden_lines(text: str) -> frozenset[int]:
     """The numbers of the lines that must not be quoted, counted from 1."""
     lines = text.splitlines()
     hidden = {number for number, line in enumerate(lines, 1) if may_hold_secret(line)}
-    for index in range(len(lines)):
+    index = 0
+    while index < len(lines):
         hidden.update(near + 1 for near in lines_beside(lines, index))
+        end = index  # a command split over lines with \\ is judged as one line
+        while end < len(lines) - 1 and end - index < LINES_AFTER and lines[end].endswith("\\"):
+            end += 1
+        if end > index and may_hold_secret(" ".join(line.rstrip("\\") for line in lines[index : end + 1])):
+            hidden.update(range(index + 1, end + 2))
+        index += 1
     return frozenset(hidden)
 
 
@@ -165,19 +221,20 @@ def secret_values(lines: list[str], hidden: frozenset[int]) -> SecretValues:
         line = lines[number - 1]
         if len(line) > LONGEST_LINE:
             continue
-        for value in (*hide(line)[1], *PARTS.findall(line)):
-            named = NAMED.search(value) is not None
+        given = hide(line)[1] if len(line) <= LONGEST_NAMED_LINE else []
+        for value in (*given, *PARTS.findall(line)):
+            named = names_secret(value)
             if len(value) >= 6 and not named and is_unusual(value):
                 unusual.add(value)
             # The end of a link or of -pPASSWORD can be the secret, so generated-looking pieces count too.
-            pieces = re.split(r"[/:@&?]|^-[a-z]", value)
+            pieces = re.split(r"[/:@&?]-?|^-[a-z]", value)
             unusual.update(piece for piece in pieces if len(piece) >= 6 and is_mixed(piece))
-        ordinary.update(value for value in hide(line)[1] if len(value) >= 4 and value not in unusual)
+        ordinary.update(value for value in given if len(value) >= 4 and value not in unusual)
     return SecretValues(frozenset(unusual), frozenset(ordinary))
 
 
 def is_mixed(value: str) -> bool:
-    return all(re.search(kind, value) for kind in ("[a-z]", "[A-Z]", "[0-9]")) and NAMED.search(value) is None
+    return all(re.search(kind, value) for kind in ("[a-z]", "[A-Z]", "[0-9]")) and not names_secret(value)
 
 
 def is_unusual(value: str) -> bool:
@@ -185,6 +242,11 @@ def is_unusual(value: str) -> bool:
     if "://" in value or re.fullmatch(r"v?[\d.:]+|[\w.-]+:\d+|[\w.-]*(?:/[\w.-]*)+", value):
         return looks_random(value)
     return re.search(r"[A-Za-z]", value) is not None and re.search(r"[\d!@#$%^&*+~?]", value) is not None
+
+
+def redact_brief(text: str) -> str:
+    """For a line of a brief or a real review: hidden whole when it holds a login command, else only its secrets."""
+    return HIDDEN if LOGIN.search(text) else redact(text)
 
 
 def quote(excerpt: str, text: str = "", hidden: frozenset[int] = frozenset(), line: int = 0,

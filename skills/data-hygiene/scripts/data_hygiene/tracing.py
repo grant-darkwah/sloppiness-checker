@@ -11,7 +11,7 @@ from pathlib import Path
 from .project import Project
 from .quotes import quote_problem
 from .redact import HIDDEN, redact
-from .secret_lines import NAMED, TABLE_RULE
+from .secret_lines import NAMED, TABLE_RULE, redact_brief
 
 STATUSES = ("met", "partly", "missing", "not_checked")
 MAX_BRIEF_BYTES = 5_000_000
@@ -183,7 +183,7 @@ def blank_trace(brief: str, project: Project) -> str:
         "requirements": [
             {
                 "number": item.number, "brief_line": item.line,
-                "text": HIDDEN if item.line in rows else redact(item.text),
+                "text": HIDDEN if item.line in rows else redact_brief(item.text),
                 "places_to_look": likely_files(item, project), "status": "not_checked", "note": "", "evidence": [],
             }
             for item in requirements_in(brief)
@@ -206,7 +206,7 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
         raise ValueError(f"{path} isn't a file made by the 'trace' command")
     items, rejected = [], []
     for number, entry in enumerate(content["requirements"], 1):
-        item = Requirement(number, entry.get("brief_line") or 0, redact(str(entry.get("text", ""))))
+        item = Requirement(number, entry.get("brief_line") or 0, redact_brief(str(entry.get("text", ""))))
         item.note = redact(str(entry.get("note", "")), project.secret_values).strip()
         for proof in entry.get("evidence", []):
             place, line = str(proof.get("path", "")), proof.get("line")

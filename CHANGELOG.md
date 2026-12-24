@@ -2,15 +2,18 @@
 
 ## 0.4.2 (24 December 2026)
 
-A fresh review of 0.4.1 found that passwords could still reach a report. Upgrade if you use 0.4.1 or older.
+Two fresh reviews of 0.4.1 found that passwords could still reach a report. Upgrade if you use 0.4.1 or older.
 
-- **Reports no longer quote a line that might hold a password.** Before, the tool tried to hide only the password itself, and missed it when the name was on another line, in a table, in a login command or in a link, or when the text had been cut short. Now such a line is hidden whole, and the report gives its file and line number.
-- Passwords seen in a project are also hidden in what an AI reviewer writes about it, and in the website's code excerpts.
-- `trace` and `train` hide passwords given in a sentence, such as "log in as etl with password ...", and rows of a table with a password column.
-- Fixed: two different findings could look identical once their text was hidden, so a baseline or a false alarm for one also removed the other. **Save your baselines again**, because some findings now have a new identity.
-- Fixed: a very long line could make a scan slow.
+- **Lines that might hold a password are no longer quoted.** Before, the tool tried to hide only the password itself, and missed it when the name was on another line, in a table, in a login command or in a link, or when the text had been cut short. Now the report gives the file and line number instead.
+- **Anything that looks like a generated key is hidden wherever it appears,** even with nothing around it to give it away.
+- Known limit: an ordinary word used as a password can still be shown when nothing near it says what it is. In a test of 135 ways to write a password, generated ones never got through, and plain words did in 14 unusual ones.
+- Passwords seen in a project are also hidden in what an AI reviewer writes about it, and in the website's code excerpts. An ordinary word is hidden only in a sentence about a password.
+- `trace` and `train` hide login commands, passwords given in a sentence, and rows of a table with a password column.
+- Fixed: two different findings could look identical once their text was hidden, so a baseline or a false alarm for one also removed the other. **Save your baselines again**, because some findings now have a new identity. If you add a problem that reads exactly like one already in the baseline, the report shows one new finding but may point to the other line.
+- Fixed: a very long line could make a scan slow. Files with thousands of secrets take up to twice as long as in 0.4.1.
 - `tools/install.sh` keeps each version in its own folder, and switches only after the new one works.
 - Git can no longer download missing files while a project's history is read.
+- Added automatic checks on GitHub, a record of the original author's permission, and a licence for personal use only.
 
 ## 0.4.1 (24 December 2026)
 

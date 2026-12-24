@@ -26,7 +26,7 @@ works() {
 
 if [[ ! -e "$copy" ]]; then
   mkdir -p "$versions"
-  git clone -q --branch "$version" --depth 1 "file://$source" "$copy" 2>/dev/null
+  git -c advice.detachedHead=false clone -q --branch "$version" --depth 1 "file://$source" "$copy"
   python3 -m venv "$copy/.venv"
   "$copy/.venv/bin/pip" install -q --disable-pip-version-check -r "$copy/requirements.txt"
 fi

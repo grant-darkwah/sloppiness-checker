@@ -154,7 +154,7 @@ def main() -> int:
         project = Project(options.project, excluded=settings.exclude, supplied=(*SUPPLIED_FOLDERS, *settings.supplied))
         content = for_page(result, project, settings, options.only)
     except SettingsError as error:
-        content = {"error": redact(str(error)).replace(str(options.project), "the project")}
+        content = {"error": redact(str(error).replace(str(options.project), "the project"))}
     except MemoryError:
         content = {"error": "This project needs more memory than the checker allows."}
     options.output.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")

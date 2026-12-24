@@ -131,7 +131,7 @@ class StillReadable(unittest.TestCase):
     def test_text_with_nothing_secret_is_left_alone(self):
         for text in ("SELECT id FROM orders WHERE total > 10;", "def get_token(user):", "requests.get(url)", "- '5432:5432'",
                      'password = os.environ["DB_PASSWORD"]', "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}", 'password = ""',
-                     "The password is stored in plain text", "primary_key = order_id", "http://localhost:8080/health"):  # fmt: skip
+                     "The password is stored in plain text", "primary_key = order_id", "PRIMARY_KEY = order_id", "http://localhost:8080/health"):  # fmt: skip
             with self.subTest(text=text):
                 self.assertEqual(redact(text), text)
 
@@ -155,6 +155,17 @@ class StillReadable(unittest.TestCase):
         self.assertEqual(redact("The postgres image has no exact version", values), "The postgres image has no exact version")
         self.assertNotIn("postgres", redact("The password postgres is committed", values))
         self.assertEqual(quote("image: postgres:16", text, hidden_lines(text), 3, values), "image: postgres:16")
+
+    def test_everyday_names_that_mix_letters_and_digits_stay(self):
+        for text in ("S3KeySensor waits for s3a://raw/orders2024", "psycopg2.connect uses utf8mb4", "ADR-006 covers p95 latency", "sha256sum orders_2024q1_v2.csv", "Int64Index",
+                     "fact_orders_v2 took 1200ms", "the x86_64 image", "Stage4 results", "2024-01-31T00:00:00Z"):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), text)
+
+    def test_a_generated_key_is_hidden_with_nothing_around_it(self):
+        for value in ("Zq505xK", "9f86d081884c7d65", "a1B2c3D4e5", "xoYz12Ab34", "7c4a8d09ca37"):
+            with self.subTest(value=value):
+                self.assertNotIn(value, redact(f"Load {value} first"))
 
     def test_the_tools_own_messages_are_left_alone(self):
         for text in ("The link goes to 'docs/secrets.md', which isn't in the project", "This looks like a real password or key", "The .env file is committed to git",

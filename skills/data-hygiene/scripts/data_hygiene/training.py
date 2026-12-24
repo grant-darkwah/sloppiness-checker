@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from .grading import WEIGHTS, points
 from .redact import redact
+from .secret_lines import redact_brief
 
 LEVEL = re.compile(r"(?i)^\W*Sloppiness Level\s+(\d)")
 POINTS = re.compile(r"^\W*[−–-]?\s*(\d+(?:\.\d+)?)\s*pts?\b", re.I)
@@ -71,7 +72,7 @@ def read_review(text: str) -> RealReview:
             review.points[category] = float(amount[1])
         elif category and (remark := REFERENCE.match(line)):
             review.remarks.append(
-                Remark(category, remark["path"].strip("`*- "), int(remark["line"] or 0), redact(remark["text"]))
+                Remark(category, remark["path"].strip("`*- "), int(remark["line"] or 0), redact_brief(remark["text"]))
             )
     if not review.levels:
         review.problems.append("no 'Sloppiness Level' lines were found, so this may be a new format")

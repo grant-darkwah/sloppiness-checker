@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from typing import NamedTuple
 
 SECRET_PATTERNS = {
@@ -49,7 +50,10 @@ SENSITIVE_NAME = (
     r"|(?:api|access|account|private|fernet|encryption|signing|storage|shared|master|consumer|hmac|ssh)[ _.-]?key"
     r"|[a-z]_?pwd|\bpwd(?=['\"\]]*[ \t]*[:=])|[a-z]_pw\b|\bpw(?=['\"\]]*[ \t]*[:=])|[a-z]_pass\b"
     r"|\b(?:db|pg|my|user|snow|sql|ftp|smtp|admin|root|key|store)pass\b"
-    r"|\bpass(?=['\"]|\]|[ \t]*=)|(?-i:\bpass(?=:(?:\s|$))))"
+    r"|\bpass(?=['\"]|\]|[ \t]*=)|(?-i:\bpass(?=:(?:\s|$)))|\bpw_|\bsalt(?=['\"\]]*[ \t]*[:=])"
+    # Settings such as STRIPE_KEY, but not PRIMARY_KEY and other keys of a table.
+    r"|(?-i:(?<!PRIMARY)(?<!FOREIGN)(?<!UNIQUE)(?<!NATURAL)(?<!BUSINESS)(?<!SORT)(?<!DIST)(?<!JOIN)(?<!MERGE)(?<!PARTITION)"
+    r"(?<!CLUSTER)(?<=[A-Z0-9])_(?:KEY|PAT)(?=['\"\]]*[ \t]*[:=])))"
 )
 NAMED = re.compile(SENSITIVE_NAME)
 # The only things ever shown after such a name: a reference or a fixed word, never the value itself. A placeholder
@@ -85,18 +89,25 @@ ORDINARY = (
     r"|example|expiry|field|fields|file|files|for|from|has|have|hash|hashes|here|if|in|into|is|isn't|it|its|kept|keys"
     r"|length|manager|may|must|name|names|never|no|not|of|on|only|or|out|outside|policy|reset|rules?|safe|sent|set"
     r"|should|so|store|that|the|their|there|these|this|to|too|values?|variables?|was|were|when|where|which|while|will"
-    r"|with|without)"
+    r"|with|without|visible|weak|strong|real|fake|wrong|public|plain|empty|optional|available|different|same|unsafe|clear"
+    r"|correct|good|bad|long|short|old|new|unique|secure|still|also|just|now|then|always|hard|too|one|two|both|all)"
 )
 WRITTEN_VALUE = re.compile(
     rf"{SENSITIVE_NAME}s?['\"`]?[ \t]+(?:(?P<verb>is|was|to|are|as)[ \t]+)?(?!(?i:{ORDINARY})\b[^\w]*(?:\s|$))"
     r"(?P<value>[^\s=:!]\S*?)(?=[.,;:)'\"`]*(?:\s|$))"
 )
+# "The password for the etl user is ...", "use ... as the password"
+STATED_VALUE = re.compile(
+    rf"(?:(?<=\bis )|(?<=\bas )|(?<=\b[Uu]se ))(?!(?i:{ORDINARY})(?:\W|$))(?P<value>[^\s\[]+?)(?=[.,;:)]*(?:\s|$))"
+)
+PLAIN_WORD = re.compile(r"[A-Z]?[a-z'-]+|[A-Z]+")
 SAYS_WHO = re.compile(r"(?i)\b(?:user(?:name)?|login|account|log ?in|sign ?in)\b")
 OTHER_SECRETS = (
     re.compile(r"(?i)\bbearer[ \t]+(?P<value>(?![a-z]+[.,;:]?(?:\s|$))[^\s'\"`]{4,})"),
     re.compile(r"(?i)[?&;](?:\w{0,20}key|code|app_?id|sig|signature|auth)=(?P<value>[^\s&'\"`]+)"),
     re.compile(r"(?i)(?:hooks\.slack\.com/services|/webhooks?)/(?P<value>[^\s'\"`]+)"),
     re.compile(rf"(?<![\w-])--[\w-]{{0,40}}{SENSITIVE_NAME}[\w-]{{0,40}}(?:[ \t]|\\\n)+(?P<value>[^\s'\"`-]\S*)"),
+    re.compile(r"(?<![\w/.:@-])\w{1,60}/(?P<value>[^\s/'\"@]{3,60})@(?!v?\d)[\w.-]+"),  # sqlplus etl/...@db
     re.compile(r"(?<!\S)(?:-[a-zA-Z]{0,8}u|--user)[ \t=]{0,3}['\"]?[^\s:'\"=]+:(?P<value>[^\s'\"]+)"),
 )
 # Reports show short excerpts, which can cut a secret in half. These also match the first half.
@@ -104,7 +115,13 @@ CUT_SHORT = (
     re.compile(r"://[^\s:/@'\"]*:(?!\d{2,5}(?:/|$))(?P<value>[^\s@'\"]{3,})$"),
     re.compile(r"(?P<value>\b(?:AKIA|ASIA|gh[pousr]_|github_pat_|xox[abprs]-|AIza|sk-)[\w-]{4,}|-----BEGIN .*)$"),
 )
-LONG_TOKEN = re.compile(r"(?<![\w+=])[A-Za-z0-9+=]{12,}")
+# A second layer that doesn't depend on what stands around a secret: letters and digits mixed as a generated key mixes
+# them, once the everyday technical names that do the same are taken away. "commit 1a2b3c4" is the tool's own wording.
+MIXED_TOKEN = re.compile(r"(?<!commit )(?<![A-Za-z0-9])[A-Za-z0-9]{6,}(?![A-Za-z0-9])")
+EVERYDAY_MIX = re.compile(
+    r"(?i)s3a?|sha\d+|md5|base64|b64|utf\d+|u?int\d+|float\d+|decimal\d+|x86|amd64|arm64|h2|p\d\d|ec2|k8s|i18n|e2e|oauth2"
+    r"|http2|psycopg2|log4j|db2|neo4j|mp[34]|gp[23]|iso8601|q[1-4]|fy\d+|v\d+|(?:19|20)\d\d|\d+(?:ms|[smhdkx]|[kmgt]b|th|st|nd|rd)\b"
+)
 INVISIBLE = r"\x00-\x08\x0b-\x1f\x7f-\x9f"
 INSIDE_A_WORD = re.compile(rf"(?<=\w)[{INVISIBLE}]+(?=\w)")
 CONTROL_CHARACTERS = re.compile(rf"[{INVISIBLE}]")
@@ -156,6 +173,10 @@ def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, str]]
                 yield start + match.start(), match["value"]
 
 
+def looks_generated(token: str) -> bool:
+    return re.search(r"[A-Za-z]\d+[A-Za-z]|\d[A-Za-z]+\d", EVERYDAY_MIX.sub("", token)) is not None
+
+
 def looks_random(token: str) -> bool:
     """Tell a generated key from a name such as OrdersLoader2024, by how often its kind of character changes."""
     kinds = ["d" if c.isdigit() else "u" if c.isupper() else "l" for c in token if c.isalnum()]
@@ -163,20 +184,23 @@ def looks_random(token: str) -> bool:
     return len(token) >= 12 and len(set(kinds)) == 3 and changes > len(token) / 3
 
 
+@lru_cache(maxsize=2000)  # the same message often comes back for many places
 def redact(text: str, values: SecretValues = NO_VALUES) -> str:
     """Hide the secrets in a message, note or other written text, and characters that could disturb a terminal.
 
     `values` are the ones seen in the project, so they're hidden however the text mentions them.
     """
-    for value in sorted(values.unusual, key=len, reverse=True):
-        if value in text:
-            text = text.replace(value, HIDDEN)
+    for value in sorted((value for value in values.unusual if value in text), key=len, reverse=True):
+        text = text.replace(value, HIDDEN)
     about_password = NAMED.search(text[:LONGEST_LINE]) is not None
     text, _ = hide(text)
     if about_password:
-        for value in sorted(values.ordinary, key=len, reverse=True):
-            if value in text:
-                text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", HIDDEN, text)
+        for value in sorted((value for value in values.ordinary if value in text), key=len, reverse=True):
+            text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", HIDDEN, text)
+        about_a_login = SAYS_WHO.search(text) is not None
+        text = STATED_VALUE.sub(
+            lambda match: match[0] if PLAIN_WORD.fullmatch(match[0]) and not about_a_login else HIDDEN, text
+        )
     return text
 
 
@@ -205,7 +229,7 @@ def hide(text: str) -> tuple[str, list[str]]:
 
     def cover_written(match: re.Match) -> str:
         # "password sunshine" is a value after "username etl and", but may be an ordinary phrase elsewhere.
-        plain = re.fullmatch(r"[A-Z]?[a-z'-]+|[A-Z]+", match["value"]) is not None
+        plain = PLAIN_WORD.fullmatch(match["value"]) is not None
         before = match.string[max(0, match.start() - 60) : match.start()]
         if plain and not match["verb"] and not SAYS_WHO.search(before):
             return match[0]
@@ -225,7 +249,7 @@ def hide(text: str) -> tuple[str, list[str]]:
     text = ADDRESS.sub(cover_address, text)
     for pattern in (*OTHER_SECRETS, *SECRET_PATTERNS.values(), *CUT_SHORT):
         text = pattern.sub(cover, text)
-    text = LONG_TOKEN.sub(lambda match: cover(match) if looks_random(match[0]) else match[0], text)
+    text = MIXED_TOKEN.sub(lambda match: cover(match) if looks_generated(match[0]) else match[0], text)
     return text, values
 
 
