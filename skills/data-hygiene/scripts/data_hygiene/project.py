@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .redact import SecretValues
-from .secret_lines import hidden_lines, quote, secret_values
+from .secret_lines import hidden_lines, lines_of, quote, secret_values
 
 MAX_TEXT_BYTES = 2_000_000
 GIT_TIMEOUT_SECONDS = 30
@@ -70,6 +71,11 @@ def strings_in(value: object) -> Iterator[str]:
             yield from strings_in(item)
 
 
+def plain_line_ends(text: str) -> str:
+    """Windows and old Mac line endings as plain ones, so every check counts the same lines."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 @dataclass
 class SourceFile:
     """One text file, with its lines numbered from 1."""
@@ -81,7 +87,7 @@ class SourceFile:
 
     @cached_property
     def lines(self) -> list[str]:
-        return self.text.splitlines()
+        return lines_of(self.text)
 
     @cached_property
     def suffix(self) -> str:
@@ -178,19 +184,23 @@ class Project:
         version = tuple(int(number) for number in re.findall(r"\d+", self.git("version"))[:2])
         inside = self.root / self.git("rev-parse", "--git-path", "info/attributes").strip()
         if version < EMPTY_ATTRIBUTES_SINCE or (inside.is_file() and inside.stat().st_size):
-            return self.git("log", "--text", *arguments)
+            return self.git("log", "--text", *arguments, errors="surrogateescape")
         empty = self.git("hash-object", "-t", "tree", os.devnull).strip()
-        return self.git("log", *arguments, attributes=empty)
+        return self.git("log", *arguments, errors="surrogateescape", attributes=empty)
 
     def git(self, *arguments: str, errors: str = "replace", attributes: str = "") -> str:
         """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
         # A repository's own settings can name programs for git to start, so those settings are turned off.
         settings = (
             "core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false",
+            "log.showRoot=true",
             f"core.attributesFile={os.devnull}",
         )  # fmt: skip
         command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
-        environment = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+        environment = {
+            **os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+        }  # fmt: skip
         if attributes:
             environment["GIT_ATTR_SOURCE"] = attributes
         try:
@@ -233,13 +243,17 @@ class Project:
 
     def _not_a_file(self, full: Path) -> str:
         """Why this can't be opened as a file, or nothing when it can."""
-        if full.is_file():
-            return ""
-        if full.is_dir():
+        try:
+            mode = full.stat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if full.is_symlink():
+                return "a link to something that doesn't exist"
+            return "git tracks it, but it's missing from the folder"
+        except OSError:
+            return "it can't be opened"
+        if stat.S_ISDIR(mode):
             return "a link to a folder, or a repository of its own"
-        if full.is_symlink():
-            return "a link to something that doesn't exist"
-        return "it isn't an ordinary file" if full.exists() else "git tracks it, but it's missing from the folder"
+        return "" if stat.S_ISREG(mode) else "it isn't an ordinary file"
 
     def _cannot_open(self, error: OSError) -> None:
         path = Path(error.filename or self.root).relative_to(self.root).as_posix()
@@ -273,7 +287,7 @@ class Project:
             if full.stat().st_size > MAX_TEXT_BYTES:
                 self.left_out.unread[path] = f"larger than {MAX_TEXT_BYTES // 1_000_000} MB"
                 return
-            text = full.read_bytes().decode("utf-8-sig")
+            text = plain_line_ends(full.read_bytes().decode("utf-8-sig"))
         except (OSError, UnicodeDecodeError) as error:
             self.left_out.unread[path] = "it can't be opened" if isinstance(error, OSError) else "it isn't UTF-8 text"
             return
@@ -289,7 +303,7 @@ class Project:
         try:
             cells = json.loads(text)["cells"]
             for number, cell in enumerate(cells, 1):
-                source = "".join(cell.get("source", []))
+                source = plain_line_ends("".join(cell.get("source", [])))
                 if cell.get("cell_type") != "code":
                     # Notes aren't code, but they can still hold a password or an email address.
                     self.cells.append(SourceFile(path, "", cell=number, outputs=source))
@@ -305,7 +319,7 @@ class Project:
     def secret_values(self) -> SecretValues:
         """Every value in the project that could be a password, to hide in what a reviewer writes."""
         known = [file.secret_values for file in [*self.files, *self.cells]]
-        known += [secret_values(cell.outputs.splitlines(), hidden_lines(cell.outputs)) for cell in self.cells]
+        known += [secret_values(lines_of(cell.outputs), hidden_lines(cell.outputs)) for cell in self.cells]
         return SecretValues(
             frozenset().union(*(item.unusual for item in known)), frozenset().union(*(item.ordinary for item in known))
         )

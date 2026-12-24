@@ -22,6 +22,8 @@ LONGEST_LINE = 240
 MOST_PLACES = 50
 MEMORY_LIMIT = 3 * 1024**3
 
+ONE_BRANCH = "Only one branch was downloaded, so old passwords on other branches weren't searched for"
+
 
 def limit_memory() -> None:
     """Stop an odd project from using up the computer's memory."""
@@ -129,7 +131,7 @@ def for_page(result: Result, project: Project, chosen: list[str], *, lab_marks: 
         "to_confirm": [dismissal_line(item) for item in result.to_confirm],
         "dismissed": [dismissal_line(item) for item in result.dismissed if not item.needs_a_person],
         "not_counted": not_counted(result),
-        "limits": limits(result, show_all=True),
+        "limits": [*limits(result, show_all=True), ONE_BRANCH],
         "commit": project.git("rev-parse", "HEAD").strip(),
         "markdown": as_markdown(result, show_all=True) + marks_in_report(marks),
     }

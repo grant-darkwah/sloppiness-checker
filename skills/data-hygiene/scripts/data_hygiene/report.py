@@ -13,7 +13,9 @@ from .wording import json_text, one_line, plural, prose, safe_code, without_pass
 
 PLACES_SHOWN = 5
 FILES_SHOWN = 10
-CACHES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".ipynb_checkpoints"}
+TOOL_FOLDERS = {
+    "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".ipynb_checkpoints", ".venv", "venv", "node_modules",
+}  # fmt: skip
 HEADINGS = {
     "critical": "Critical: fix before anything else",
     "high": "High: fix before you submit",
@@ -50,6 +52,15 @@ def title(result: Result) -> str:
     return one_line(without_password(result.root.name))
 
 
+def unusual(ignored: list[str]) -> list[str]:
+    """What git ignores, without the folders that tools fill by themselves."""
+    return [path for path in ignored if Path(path).name not in TOOL_FOLDERS]
+
+
+def pieces_of_sql(count: int) -> str:
+    return f"{'1 piece' if count == 1 else f'{count} pieces'} of SQL that couldn't be parsed"
+
+
 def left_out_lines(left_out: LeftOut, *, show_all: bool = False, name: Callable[[str], str] = one_line) -> list[str]:
     """Every file that wasn't checked in full, and why."""
 
@@ -76,15 +87,15 @@ def left_out_lines(left_out: LeftOut, *, show_all: bool = False, name: Callable[
     if left_out.folders:
         lines.append(f"Folders skipped because tools usually make them: {some(map(shown_name, left_out.folders))}")
     if left_out.ignored:
-        others = [path for path in left_out.ignored if Path(path).name not in CACHES]
+        others = unusual(left_out.ignored)
         count = len(left_out.ignored) - len(others)
-        parts = [some(map(shown_name, others))] * bool(others) + [plural(count, "cache folder")] * bool(count)
+        parts = [some(map(shown_name, others))] * bool(others)
+        parts += [f"{plural(count, 'tool folder')} such as __pycache__ or .venv"] * bool(count)
         lines.append(f"Not checked, because git ignores them: {', and '.join(parts)}")
     if left_out.unparsed:
         places = some(map(shown_name, left_out.unparsed))
-        count = len(left_out.unparsed)
-        what = "A piece of SQL" if count == 1 else f"{count} pieces of SQL"
-        lines.append(f"{what} couldn't be parsed, so some rules skipped {'it' if count == 1 else 'them'}: {places}")
+        what = f"{pieces_of_sql(len(left_out.unparsed))}, so some rules skipped"
+        lines.append(f"{what} {'it' if len(left_out.unparsed) == 1 else 'them'}: {places}")
     if left_out.not_opened:
         kinds = Counter(Path(path).suffix.lower() or Path(path).name for path in left_out.not_opened)
         listed = ", ".join(f"{count} {shown_name(kind)}" for kind, count in kinds.most_common())
@@ -144,6 +155,14 @@ def not_counted(result: Result) -> list[str]:
             lines.append(f"{plural(count, 'file')} {what}")
     if left_out.folders:
         lines.append(f"{plural(len(left_out.folders), 'folder')} skipped because of the name, such as build")
+    if ignored := len(unusual(left_out.ignored)):
+        lines.append(f"{plural(ignored, 'path')} that git ignores, listed at the end")
+    if left_out.unparsed:
+        lines.append(f"{pieces_of_sql(len(left_out.unparsed))}, listed at the end")
+    if result.git_problems:
+        lines.append(f"Part of the git history or file list: {'; '.join(map(redact, result.git_problems))}")
+    if result.rejected:
+        lines.append(f"{plural(len(result.rejected), 'review answer')} that didn't hold up, listed below")
     return lines
 
 
@@ -164,6 +183,9 @@ TO_CONFIRM = (
     "Critical findings and possible passwords that a settings file or an AI review dismissed. Open each one. If it's"
     " real, fix it. If it's a false alarm, add an exception with its id and confirmed_by to the settings file."
 )
+
+
+REPEATED = "Counted once, because the scanner has the same rule on the same line"
 
 
 def as_markdown(result: Result, *, show_all: bool = False) -> str:
@@ -201,6 +223,9 @@ def as_markdown(result: Result, *, show_all: bool = False) -> str:
         out += ["", "## Dismissed findings", "", *(f"- {dismissal_line(item, safe_code)}" for item in settled)]
     if result.rejected:
         out += ["", "## Review answers that didn't hold up", "", *(f"- {prose(why)}" for why in result.rejected)]
+    if result.repeated:
+        out += ["", f"## {REPEATED}", ""]
+        out += [f"- {f.rule_id} {safe_code(without_password(f.location))}: {prose(f.message)}" for f in result.repeated]
     out += ["", "## Not checked", ""]
     out += [f"- {line}" for line in limits(result, show_all=show_all, name=safe_code)]
     return "\n".join(out) + "\n"
@@ -235,6 +260,10 @@ def as_terminal(result: Result, *, show_all: bool = False) -> str:
         out += ["DISMISSED FINDINGS", *(f"  - {dismissal_line(item)}" for item in settled), ""]
     if result.rejected:
         out += ["REVIEW ANSWERS THAT DIDN'T HOLD UP", *(f"  - {one_line(why)}" for why in result.rejected), ""]
+    if result.repeated:
+        out += [REPEATED.upper()]
+        out += [f"  - {f.rule_id} {one_line(without_password(f.location))}: {f.message}" for f in result.repeated]
+        out.append("")
     out.append("NOT CHECKED BY THIS SCAN")
     out += [f"  {line}" for line in limits(result, show_all=show_all)]
     return "\n".join(out) + "\n"
@@ -275,6 +304,7 @@ def json_content(result: Result) -> dict:
         "in_baseline_by_risk": by_risk(result.known),
         "not_checked": result.not_checked,
         "review_answers_dropped": result.rejected,
+        "review_repeats": [entry_for(f) for f in result.repeated],
         "unused_exceptions": [{"rule": item.rule, "path": without_password(item.path)} for item in result.unused],
         "left_out": {
             "excluded": {without_password(place): names(files) for place, files in left_out.excluded.items()},

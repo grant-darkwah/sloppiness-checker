@@ -24,13 +24,16 @@ def safe_code(text: str) -> str:
 
 
 def prose(text: str) -> str:
-    """A sentence in Markdown. HTML and pictures in it are shown as text, except inside its own `code`."""
+    """A sentence in Markdown. HTML, pictures and headings in it are shown as text, except inside its own `code`."""
     text = one_line(text)
-    if text.count("`") % 2:
+    if text.count("`") % 2 or "``" in text:
         text = text.replace("`", "'")
     parts = text.split("`")
-    parts[::2] = [part.replace("<", "&lt;").replace("![", "! [") for part in parts[::2]]
-    return "`".join(parts)
+    # A backslash before a mark would change what the mark means, so it's written twice.
+    parts[::2] = [
+        re.sub(r"\\(?=[^\w\s]|$)", r"\\\\", part).replace("<", "&lt;").replace("![", "! [") for part in parts[::2]
+    ]
+    return re.sub(r"^(\d*)(?=[#>+*=~|.)-])", r"\1\\", "`".join(parts))
 
 
 def without_password(name: str) -> str:

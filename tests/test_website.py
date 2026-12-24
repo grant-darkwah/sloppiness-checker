@@ -166,6 +166,14 @@ class Website(unittest.TestCase):
             result = self.finish(self.start())["result"]
         self.assertIn("a_file_with_quite_a_long_name_89.py", " ".join(result["limits"]))
         self.assertIn("90 files left out", " ".join(result["not_counted"]))
+        self.assertIn("Only one branch", " ".join(result["limits"]))
+
+    def test_a_password_in_a_file_name_is_hidden(self):
+        code = "import requests\n\nrequests.get(url)\n"
+        with copy_of({**SHOP, f"new_password={FAKE_VALUE}.py": code}):
+            result = self.finish(self.start())["result"]
+        self.assertIn("REL-14", json.dumps(result))
+        self.assertNotIn(FAKE_VALUE, json.dumps(result))
 
     def test_marks_say_when_a_dismissed_critical_is_waiting(self):
         settings = '[[exceptions]]\nrule = "GOV-01"\npath = "*"\nreason = "x"\n'

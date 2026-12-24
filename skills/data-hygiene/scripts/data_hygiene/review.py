@@ -7,9 +7,9 @@ from pathlib import Path
 from .grading import WEIGHTS
 from .model import CONFIDENCES, RISKS, Finding, rules
 from .project import Project
-from .quotes import quote_problem, source_of
-from .redact import redact_note, redact_reason
-from .scanner import Dismissal, Result
+from .quotes import quote_problem, said, said_place, source_of
+from .redact import redact_reason
+from .scanner import CHECK_FAILED, Dismissal, Result
 from .wording import json_text, one_line, without_password
 
 STATUSES = ("problem", "fine", "not_applicable", "not_checked")
@@ -46,7 +46,7 @@ class Review:
     answered: dict[str, str] = field(default_factory=dict)
     not_checked: dict[str, str] = field(default_factory=dict)
     false_alarms: dict[str, str] = field(default_factory=dict)
-    named: dict[str, str] = field(default_factory=dict)  # what the reviewer says each false alarm is about
+    alarms: list[tuple[str, str]] = field(default_factory=list)  # each false alarm's id, and how to describe it
     confirmed: set[str] = field(default_factory=set)
     rejected: list[str] = field(default_factory=list)
     levels: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -84,11 +84,6 @@ def blank_review(result: Result, left_out: list[str], *, lab_marks: bool = False
     return json_text(content, indent=1)
 
 
-def said(project: Project, value: object) -> str:
-    """What a reviewer wrote, on one line and without the project's passwords."""
-    return one_line(redact_note(str(value or ""), project.secret_values))
-
-
 def load_review(path: Path, project: Project, *, lab_marks: bool = True) -> Review:
     """Read a filled-in review, keeping only what can be backed up from the project's files."""
     content = json.loads(path.read_text(encoding="utf-8"))
@@ -97,7 +92,7 @@ def load_review(path: Path, project: Project, *, lab_marks: bool = True) -> Revi
     review = Review()
     for rule, answer in content["answers"].items():
         if rule not in rules():
-            review.rejected.append(f"{rule}: there is no such rule")
+            review.rejected.append(f"{said(project, rule)}: there is no such rule")
             continue
         read_answer(review, project, rule, answer)
     for rule in questions(project.packs):
@@ -108,16 +103,25 @@ def load_review(path: Path, project: Project, *, lab_marks: bool = True) -> Revi
         if rule in rules():
             add_finding(review, project, rule, entry)
         else:
-            review.rejected.append(f"extra finding: there is no rule called '{rule}'")
+            place, message = said_place(project, entry.get("path")), said(project, entry.get("message"))
+            review.rejected.append(
+                f"extra finding at {place or 'no place'}: there is no rule called '{said(project, rule)}'."
+                f" It said: {message or 'nothing'}"
+            )
     for entry in content.get("scan_findings", []):
         read_verdict(review, project, entry)
+    for mark in review.confirmed & set(review.false_alarms):
+        del review.false_alarms[mark]
+        what = next(what for alarm, what in review.alarms if alarm == mark)
+        review.rejected.append(f"{what}. It was called both real and a false alarm, so it's kept")
+    review.alarms = [(mark, what) for mark, what in review.alarms if mark not in review.confirmed]
     for name, entry in content.get("levels", {}).items() if lab_marks else ():
         level, reason = entry.get("level"), said(project, entry.get("reason"))
         if name in WEIGHTS and type(level) is int and 0 <= level <= 3 and reason:
             review.levels[name] = (level, reason)
         elif level is not None:
-            review.rejected.append(f"level for '{name[:60]}': it needs a known name, a level from 0 to 3 and a reason")
-    review.rejected = [said(project, problem) for problem in review.rejected]
+            needs = "it needs a known name, a level from 0 to 3 and a reason"
+            review.rejected.append(f"level for '{said(project, name)}': {needs}")
     return review
 
 
@@ -171,7 +175,7 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
     if not problem and project.is_supplied(path):
         problem = "the file was supplied with the lab, so it isn't the author's work"
     if problem:
-        where = f" at {path}{f':{line}' if line else ''}" if path else ""
+        where = f" at {said_place(project, path)}{f':{line}' if line else ''}" if path else ""
         review.rejected.append(f"{rule}{where}: {problem}. It said: {message or 'nothing'}")
         return False
     if path:
@@ -188,17 +192,17 @@ def add_finding(review: Review, project: Project, rule: str, entry: dict) -> boo
 def read_verdict(review: Review, project: Project, entry: dict) -> None:
     verdict, mark = entry.get("verdict"), str(entry.get("id", ""))
     reason = one_line(redact_reason(str(entry.get("reason") or ""), project.secret_values))
+    what = f"{said(project, entry.get('rule')) or 'no rule'} at {said_place(project, entry.get('place')) or 'no place'}"
     if verdict == "false_alarm" and reason:
         review.false_alarms[mark] = reason
-        review.named[mark] = said(project, f"{entry.get('rule') or 'no rule'} at {entry.get('place') or 'no place'}")
+        review.alarms.append((mark, f"{what}: {reason}"))
     elif verdict == "false_alarm":
-        review.rejected.append(
-            f"{entry.get('rule')} at {entry.get('place')}: called a false alarm with no reason, so kept"
-        )
+        review.rejected.append(f"{what}: called a false alarm with no reason, so kept")
     elif verdict == "real":
         review.confirmed.add(mark)
-    elif verdict:
-        review.rejected.append(f"{entry.get('rule')}: '{verdict}' isn't one of {', '.join(VERDICTS)}")
+    elif verdict or reason:
+        given = f"'{said(project, verdict)}' isn't one of {', '.join(VERDICTS)}" if verdict else "it has no verdict"
+        review.rejected.append(f"{what}: {given}, so it's kept. It said: {reason or 'nothing'}")
 
 
 def repeats(new: Finding, old: Finding) -> bool:
@@ -219,13 +223,15 @@ def combine(result: Result, review: Review) -> Result:
             sure = finding.fingerprint in review.confirmed
             kept.append(replace(finding, confidence="certain") if sure else finding)
     known = {item.finding.fingerprint for item in dismissed}
-    for mark, reason in review.false_alarms.items():
-        if mark not in known:
-            rejected.append(f"{review.named[mark]}: a false alarm that matches no finding in this scan: {reason}")
-    kept += [f for f in review.findings if f.rule_id in questions() or not any(repeats(f, old) for old in kept)]
-    not_checked = {rule: why for rule, why in result.not_checked.items() if rule not in review.answered}
-    not_checked.update(review.not_checked)
+    unmatched = [what for mark, what in review.alarms if mark not in known]
+    rejected += [f"{what}. This false alarm matches no finding in this scan" for what in unmatched]
+    repeated = [f for f in review.findings if f.rule_id not in questions() and any(repeats(f, old) for old in kept)]
+    kept += [f for f in review.findings if f not in repeated]
+    # A review answers what a script can't judge. It doesn't make up for a check that broke.
+    failed = {rule: why for rule, why in result.not_checked.items() if why.startswith(CHECK_FAILED)}
+    unanswered = {rule: why for rule, why in result.not_checked.items() if rule not in review.answered}
+    not_checked = {**unanswered, **review.not_checked, **failed}
     return replace(
         result, findings=sorted(kept, key=Finding.sort_key), dismissed=dismissed, not_checked=not_checked,
-        rejected=rejected, reviewed=True,
+        rejected=rejected, repeated=repeated, reviewed=True,
     )  # fmt: skip

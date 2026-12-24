@@ -9,7 +9,7 @@ from html import unescape
 from pathlib import Path
 
 from .project import Project
-from .quotes import quote_problem
+from .quotes import quote_problem, said
 from .redact import HIDDEN, redact
 from .secret_lines import NAMED, TABLE_RULE, redact_brief
 from .wording import json_text, one_line
@@ -216,12 +216,12 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
             line = line if isinstance(line, int) else 0
             problem = quote_problem(project, place, line, str(proof.get("quote", "")))
             if problem:
-                rejected.append(redact(f"requirement {number}: {problem}"))
+                rejected.append(f"requirement {number}: {problem}")
             else:
                 item.evidence.append(f"{place}:{line}")
         status = entry.get("status")
         if status not in STATUSES:
-            rejected.append(redact(f"requirement {number}: '{status}' isn't a valid status"))
+            rejected.append(f"requirement {number}: '{said(project, status)}' isn't a valid status")
         elif status != "not_checked" and not item.note:
             rejected.append(f"requirement {number}: '{status}' has no note")
         elif status in ("met", "partly") and not item.evidence:

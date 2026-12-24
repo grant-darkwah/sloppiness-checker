@@ -75,7 +75,7 @@ A project's own settings can leave files out or dismiss findings, so every repor
 - **Files:** excluded, supplied by the lab, ignored by git, missing or not readable, each with the reason. A setting that would cover the whole project is refused.
 - **Parts it couldn't check:** pieces of SQL it can't read, and the kinds of file whose git history isn't searched for old passwords.
 - **Dismissed findings:** the rule, file, line and reason, and whether the settings file or the AI review dismissed it.
-- **Dismissed critical findings and possible passwords:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name. If that line changes later, it needs confirming again.
+- **Dismissed critical findings and possible passwords:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name. If the password or its line changes later, it needs confirming again. About 1 change in 256 goes unnoticed, because a longer id would help somebody guess the password.
 - **Findings hidden by a baseline:** how many, and how many of them are critical.
 
 `skills/data-hygiene/SKILL.md` shows the settings.

@@ -101,7 +101,7 @@ id = "3f2a91c07d5e8b64-1c"
 confirmed_by = "Sam"
 ```
 
-Only add `confirmed_by` when the user says a person has checked that finding. The id changes when the line does, so a new password on it has to be confirmed again.
+Only add `confirmed_by` when the user says a person has checked that finding. The last two characters of the id change when the password or its line does, so a new password has to be confirmed again. About 1 change in 256 goes unnoticed.
 
 ## Credit
 

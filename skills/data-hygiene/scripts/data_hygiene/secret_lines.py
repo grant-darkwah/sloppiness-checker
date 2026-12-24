@@ -200,9 +200,15 @@ def lines_beside(lines: list[str], index: int) -> range:
     return range(index, index)
 
 
+def lines_of(text: str) -> list[str]:
+    """The lines as an editor and git count them. Python's splitlines() also splits at a few invisible characters."""
+    lines = text.split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def hidden_lines(text: str) -> frozenset[int]:
     """The numbers of the lines that must not be quoted, counted from 1."""
-    lines = text.splitlines()
+    lines = lines_of(text)
     hidden = {number for number, line in enumerate(lines, 1) if may_hold_secret(line)}
     index = 0
     while index < len(lines):
@@ -270,7 +276,7 @@ def touches_hidden(excerpt: str, text: str, hidden: frozenset[int], line: int) -
     wanted = " ".join(excerpt.removesuffix("...").split())
     if not hidden or not wanted:
         return False
-    lines = text.splitlines()
+    lines = lines_of(text)
     first, last = (max(0, line - 6), line + 60) if line else (0, len(lines))
     joined, spans = "", []
     for number, part in enumerate(lines[first:last], first + 1):

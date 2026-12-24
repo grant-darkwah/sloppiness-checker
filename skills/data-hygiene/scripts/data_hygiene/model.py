@@ -60,7 +60,7 @@ class Finding:
     risk: str = ""
     also: tuple[str, ...] = ()  # other files with the same problem
     twin: int = 0  # 1 for the second finding that reads the same in this file, 2 for the third
-    seal: str = ""  # for a finding a person has to confirm: changes when the line itself does
+    seal: str = ""  # for a finding a person has to confirm: changes when the lines it's on do
 
     @property
     def location(self) -> str:
@@ -81,7 +81,7 @@ class Finding:
 
     @property
     def id(self) -> str:
-        """What a person confirms: this finding, on a line that still reads the same."""
+        """What a person confirms: this finding, on lines that still read the same."""
         return f"{self.fingerprint}-{self.seal}" if self.seal else self.fingerprint
 
     @property
@@ -97,6 +97,11 @@ class Finding:
             self.path,
             self.line,
         )
+
+
+def seal_of(text: str) -> str:
+    """Two characters that change with the text. More would help somebody with the report to test guesses."""
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:2]
 
 
 def rules_in(categories: Iterable[str]) -> set[str]:
