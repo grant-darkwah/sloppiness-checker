@@ -163,6 +163,9 @@ function showResults(job) {
     $(id).hidden = !lines.length;
     $(`${id}-list`).replaceChildren(...lines.map((text) => make("li", { text })));
   }
+  $("trial").hidden = !result.trial.length;
+  $("trial-means").textContent = result.trial_means;
+  $("trial-problems").replaceChildren(...result.trial.map(drawProblem));
   drawMarks(result.marks || []);
   drawRisks(total);
   drawProblems();

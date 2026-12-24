@@ -11,7 +11,6 @@ from .redact import (
     CUT_SHORT,
     HIDDEN,
     LONGEST_LINE,
-    NAMED,
     NO_VALUES,
     ORDINARY,
     REFERENCE,
@@ -20,6 +19,7 @@ from .redact import (
     SecretValues,
     hide,
     looks_random,
+    names_a_secret,
     redact,
 )  # fmt: skip
 
@@ -90,7 +90,7 @@ SHORT_OPTION = re.compile(r"\s['\"]?-[apPwW]['\",\s]{0,4}([^\s'\"`,;()\[\]{}<>=$
 
 @lru_cache(maxsize=20_000)
 def names_secret(text: str) -> bool:
-    return NAMED.search(text) is not None
+    return names_a_secret(text)
 
 
 @lru_cache(maxsize=20_000)

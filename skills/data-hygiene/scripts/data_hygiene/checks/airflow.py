@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 from ..model import Finding
 from ..project import Project, SourceFile
+from ..wording import some
 from .python_code import called, keywords, parse
 from .registry import by_file, check
 
@@ -81,9 +82,14 @@ def is_off(value: ast.AST) -> bool:
     return isinstance(value, ast.Constant) and value.value in (0, None, False)
 
 
+DOES_NOTHING = ("DummyOperator", "EmptyOperator")
+
+
 def tasks(file: SourceFile) -> Iterator[tuple[ast.AST, str, ast.Call | None]]:
-    """Every task: (where it is, its name, the call holding its settings)."""
+    """Every task that does something: (where it is, its name, the call holding its settings)."""
     for node in ast.walk(parse(file)):
+        if isinstance(node, ast.Call) and called(node).endswith(DOES_NOTHING):
+            continue
         if isinstance(node, ast.Call) and called(node).endswith(("Operator", "Sensor")):
             named = next(
                 (w.value.value for w in node.keywords if w.arg == "task_id" and isinstance(w.value, ast.Constant)), ""
@@ -108,7 +114,7 @@ def tasks_without(project: Project, file: SourceFile, *names: str) -> list[tuple
 
 def report(rule: str, file: SourceFile, lacking: list[tuple[ast.AST, str]], problem: str) -> Iterator[Finding]:
     if lacking:
-        listed = ", ".join(name for _, name in lacking[:4])
+        listed = some([name for _, name in lacking])
         count = "1 task has" if len(lacking) == 1 else f"{len(lacking)} tasks have"
         message = f"{count} no {problem}: {listed}"
         yield Finding(rule, file.path, lacking[0][0].lineno, message, listed, "certain")

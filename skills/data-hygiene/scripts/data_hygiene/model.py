@@ -11,7 +11,7 @@ from pathlib import Path
 CATALOGUE = Path(__file__).with_name("rules.json")
 RISKS = ("critical", "high", "medium", "low")
 # Rules that only matter to projects using that tool.
-PACKS = {"DBT": "dbt", "AIR": "Airflow"}
+PACKS = {"DBT": "dbt", "AIR": "Airflow", "PBI": "Power BI", "GHA": "GitHub Actions"}
 # Short names for choosing a category, in the order reviews list them.
 CATEGORIES = {
     "correctness": "Correctness, transforms and analytical rigor",
@@ -40,6 +40,7 @@ class Rule:
     why: str = ""
     fix: str = ""
     ask: str = ""  # what a reviewer should look for, when a script can't decide
+    trial: bool = False  # new, so its findings are shown but not counted until its false alarms are measured
 
     @property
     def pack(self) -> str:
@@ -69,6 +70,10 @@ class Finding:
     @property
     def effective_risk(self) -> str:
         return self.risk or rules()[self.rule_id].risk
+
+    @property
+    def on_trial(self) -> bool:
+        return rules()[self.rule_id].trial
 
     @property
     def fingerprint(self) -> str:

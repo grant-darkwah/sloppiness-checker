@@ -237,10 +237,96 @@ The scanner uses the dbt and Airflow rules only when it finds a dbt project or a
 | DOC-16 | Decision records name the choices, the reason and the cost of being wrong | review | Medium | BRIEF |
 | DOC-17 | Incidents are logged from detection to proof of recovery | review | Medium | BRIEF |
 
-### One open question for each category
+## Best practices for five topics (added in 0.6.0)
+
+These come from published guidance, read in December 2026. **On trial** means the findings are shown but not counted, until enough of them have been judged to be right. `docs/trials.md` has the results so far.
+
+The scanner uses the Power BI and GitHub Actions rules only when the project has those files. It reads a Power BI model only when it's saved as text (`.tmdl` or `.bim`).
+
+### Data transformation and orchestration
+
+| ID | Rule | Check | Risk | Source |
+|---|---|---|---|---|
+| REL-21 | DELETE and UPDATE say which rows they change | scan, on trial | High | PLAN |
+| REL-22 | A table that's dropped or emptied is filled again | scan, on trial | High | PLAN |
+| COR-21 | Every join says how its rows match | scan, on trial | High | PLAN |
+| DBT-15 | Only staging models read raw tables | scan, on trial | Medium | DBT |
+| DBT-16 | Staging models clean one table each, without joins or totals | scan, on trial | Medium | DBT |
+| DBT-17 | Complicated dbt logic has a unit test | review | Medium | DBT |
+| AIR-13 | A test loads every DAG | scan, on trial | Medium | AIR |
+| AIR-14 | Tasks don't pass files to each other on one machine's disk | scan, on trial | Medium | AIR |
+
+### Power BI and business intelligence
+
+| ID | Rule | Check | Risk | Source |
+|---|---|---|---|---|
+| PBI-01 | Power BI reports are saved as a project, not only as a .pbix file | scan, on trial | Medium | MS |
+| PBI-02 | Power BI's saved data and personal settings stay out of git | scan, on trial | High | MS |
+| PBI-03 | Tables are linked one way, from the lookup table to the detail table | scan, on trial | Medium | MS |
+| PBI-04 | Divisions in measures handle zero | scan, on trial | Medium | MS |
+| PBI-05 | Ids, codes and years aren't added up | scan, on trial | Medium | MS |
+| PBI-06 | The model has one date table of its own | scan, on trial | Medium | MS |
+| PBI-07 | Servers and folders come from parameters | scan, on trial | Medium | MS |
+| PBI-08 | Every measure has a number format | scan, on trial | Low | MS |
+| PBI-09 | Every measure is described | scan, on trial | Low | MS |
+| PBI-10 | Money columns in the model use a fixed decimal type | scan, on trial | Medium | MS |
+| PBI-11 | The model is a star: detail tables linked to lookup tables | review | High | MS |
+| PBI-12 | Figures in the report agree with the source | review | High | J |
+| PBI-13 | Who can see which rows is decided, set up and tested | review | High | MS |
+| PBI-14 | Each page answers a question and is easy to read | review | Medium | J |
+| PBI-15 | The refresh is scheduled, and somebody hears when it fails | review | Medium | J |
+
+### Data governance, quality and security
+
+| ID | Rule | Check | Risk | Source |
+|---|---|---|---|---|
+| GOV-13 | Database access is given to named roles, not to everyone | scan, on trial | High | DBX |
+| GOV-14 | Each table says how sensitive it is and who owns it | review | Medium | DBX |
+| GOV-15 | It's recorded who read or changed sensitive data | review | Medium | DBX |
+| DQ-16 | Data is checked before anybody can use it | review | High | WAP |
+| DQ-17 | What each shared table promises is written down and checked | review | Medium | ODCS |
+| DQ-18 | A failed data check stops the pipeline | scan, on trial | High | J |
+
+### GitHub Actions
+
+| ID | Rule | Check | Risk | Source |
+|---|---|---|---|---|
+| GHA-01 | Actions from other people are fixed to an exact version. GitHub's own may use a version number | scan, on trial | Medium | GH |
+| GHA-02 | A workflow says what it may do in the repository | scan | Medium | GH |
+| GHA-03 | Text from outside is never pasted into a command | scan, on trial | High | GH |
+| GHA-04 | Code from strangers never runs with the project's secrets | scan, on trial | Critical | GH |
+| GHA-05 | Workflow jobs have a time limit | scan | Low | GH |
+| GHA-06 | A failed check stops the workflow | scan, on trial | High | J |
+| GHA-07 | Changes go live only after the tests pass | scan, on trial | High | J |
+| GHA-08 | Two deployments can't run at once | scan, on trial | Medium | GH |
+| GHA-09 | Workflows log in to the cloud without a stored key | scan, on trial | Medium | GH |
+| GHA-10 | A change is tried in a test environment and approved before it goes live | review | Medium | GH |
+
+### Quality assurance
+
+| ID | Rule | Check | Risk | Source |
+|---|---|---|---|---|
+| COR-22 | The code that changes data has tests | scan, on trial | Medium | QA |
+| COR-23 | No test is skipped without a reason | scan, on trial | Medium | J |
+| COR-24 | Tests use their own small data, never the live database | review | High | QA |
+| COR-25 | One test runs the whole pipeline on a small sample | review | Medium | QA |
+
+### Where they come from
+
+- `PLAN`: the improvement plan. Several SQL checkers have the same rules, such as [JetBrains](https://jetbrains.com/help/inspectopedia/SqlWithoutWhere.html) for a missing WHERE.
+- `DBT`: dbt's guides on [structure](https://docs.getdbt.com/best-practices/how-we-structure/2-staging) and [unit tests](https://docs.getdbt.com/docs/build/unit-tests).
+- `AIR`: [Airflow's best practices](https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html).
+- `MS`: Microsoft's [Best Practice Analyzer rules](https://github.com/microsoft/Analysis-Services/tree/master/BestPracticeRules), and its pages on [project files](https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-dataset), [star schemas](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema), [two-way links](https://learn.microsoft.com/en-us/power-bi/guidance/relationships-bidirectional-filtering), [DIVIDE](https://learn.microsoft.com/en-us/dax/best-practices/dax-divide-function-operator) and [row-level security](https://learn.microsoft.com/en-us/power-bi/guidance/rls-guidance).
+- `GH`: GitHub's guides on [secure workflows](https://docs.github.com/en/actions/reference/security/secure-use), [pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target) and [lockfiles](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles).
+- `DBX`: [Databricks on data governance](https://docs.databricks.com/aws/en/lakehouse-architecture/data-governance/best-practices). The advice isn't only for Databricks.
+- `WAP`: the "write, audit, publish" pattern, as [described by AWS](https://aws.amazon.com/blogs/big-data/build-write-audit-publish-pattern-with-apache-iceberg-branching-and-aws-glue-data-quality).
+- `ODCS`: the [Open Data Contract Standard](https://bitol-io.github.io/open-data-contract-standard/latest/).
+- `QA`: [Thoughtworks on testing data pipelines](https://www.thoughtworks.com/en-ca/insights/blog/testing/testing-data-pipelines) and [Microsoft's testing strategy](https://learn.microsoft.com/en-us/training/modules/implement-development-lifecycle-processes-in-azure-databricks/4-implement-testing-strategy).
+
+## One open question for each category
 
 `COR-00`, `REL-00`, `DQ-00`, `GOV-00`, `STR-00`, `REP-00`, `READ-00` and `DOC-00` ask the AI review what the other rules missed. Each has the title "Nothing else wrong that the other rules don't cover" and a medium risk.
 
 ## Rules for your remaining labs
 
-The Power BI, governance, CI/CD, AWS and quality assurance rules come one lab at a time, once you have each brief.
+The AWS rules come once you have the brief.

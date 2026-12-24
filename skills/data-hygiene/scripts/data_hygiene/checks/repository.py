@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from ..model import Finding
 from ..project import Project
 from .registry import by_file, check
+from .workflows import runs_tests
 
 CI_FILES = re.compile(
     r"^(?:\.github/workflows/.+\.ya?ml|\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile|bitbucket-pipelines\.yml|\.circleci/.+)$"
@@ -58,8 +59,12 @@ def loose_images(project: Project) -> Iterator[Finding]:
 @check("REP-14")
 def tests_not_automated(project: Project) -> Iterator[Finding]:
     tests = [file.path for file in project.python if file.name.startswith("test_") or "tests/" in file.path]
-    if tests and not any(CI_FILES.match(path) for path in project.paths):
+    set_up = [path for path in project.paths if CI_FILES.match(path)]
+    ours = {file.path for file in project.workflows}
+    if tests and (not set_up or (ours.issuperset(set_up) and not runs_tests(project))):
         message = "Tests exist, but no workflow that runs them automatically was found in the project"
+        if set_up:
+            message = "Tests exist, but none of the project's workflows runs them"
         folder = next((path for path in tests if "tests/" in path), tests[0]).rpartition("/")[0]
         yield Finding("REP-14", folder or tests[0], 0, message, "", "certain")
 

@@ -10,8 +10,8 @@ from pathlib import Path
 
 from .project import Project
 from .quotes import quote_problem, said
-from .redact import HIDDEN, redact
-from .secret_lines import NAMED, TABLE_RULE, redact_brief
+from .redact import HIDDEN, names_a_secret, redact
+from .secret_lines import TABLE_RULE, redact_brief
 from .wording import json_text, one_line
 
 STATUSES = ("met", "partly", "missing", "not_checked")
@@ -164,7 +164,7 @@ def password_rows(brief: str) -> set[int]:
             inside = False
         elif inside and not TABLE_RULE.fullmatch(line):
             rows.add(number)
-        elif NAMED.search(line) and not inside:
+        elif names_a_secret(line) and not inside:
             inside = True
     return rows
 

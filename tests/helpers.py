@@ -58,5 +58,7 @@ def project(files, commits=()):
 
 
 def broken_rules(files, commits=()):
+    """Every rule this project breaks, including the ones on trial."""
     with project(files, commits) as folder:
-        return {finding.rule_id for finding in scan(folder).findings}
+        result = scan(folder)
+    return {finding.rule_id for finding in [*result.findings, *result.trial]}

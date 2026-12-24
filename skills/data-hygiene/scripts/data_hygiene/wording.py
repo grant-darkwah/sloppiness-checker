@@ -14,6 +14,12 @@ def one_line(text: str) -> str:
     return " ".join("".join(letter if letter.isprintable() else stand_in(letter) for letter in text).split())
 
 
+def some(names: list[str], most: int = 4) -> str:
+    """The first few names, and how many more there are."""
+    left = len(names) - most
+    return ", ".join(names[:most]) + (f" and {left} more" if left > 0 else "")
+
+
 def stand_in(letter: str) -> str:
     return "\N{REPLACEMENT CHARACTER}" if "\ud800" <= letter <= "\udfff" else " "
 

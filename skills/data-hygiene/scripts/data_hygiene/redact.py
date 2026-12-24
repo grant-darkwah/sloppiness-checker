@@ -5,37 +5,44 @@ from collections.abc import Iterator
 from functools import lru_cache
 from typing import NamedTuple
 
-SECRET_PATTERNS = {
-    "AWS access key": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b"),
-    "Slack token": re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-    "Google key": re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
-    "AI service key": re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
-    "private key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
-    "password in a URL": re.compile(r"\b[a-z][a-z0-9+]{0,20}://[^\s:/@'\"]{1,100}:(?P<value>[^\s@'\"/]{3,})@"),
-}
-# Text each pattern can't match without. Looking for these first is far quicker on large files.
-MARKERS = {
-    "AWS access key": ("AKIA", "ASIA"),
-    "GitHub token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-    "Slack token": ("xox",),
-    "Google key": ("AIza",),
-    "AI service key": ("sk-",),
-    "private key": ("PRIVATE KEY",),
-    "password in a URL": ("://",),
-}
-NAME_MARKERS = ("password", "passwd", "pwd", "secret", "apikey", "api_key", "accesskey", "access_key", "token")
+from .service_keys import MARKERS, SECRET_PATTERNS
+
+NAME_MARKERS = (
+    "password", "passwd", "pwd", "secret", "apikey", "api_key", "accesskey", "access_key", "token", "identified",
+)  # fmt: skip
 # A name such as DB_PASSWORD, then = or :, then a quoted value (or an unquoted one in settings files).
 # The lengths are limited because long runs of text, such as images saved in notebooks, are slow to search.
-_NAME = r"(?i:[\w-]{0,40}(?:password|passwd|pwd|secret|api_?key|access_?key|token)[\w-]{0,40})"
+_WORD = r"(?:password|passwd|pwd|secret(?:\.key)?|api[_.]?key|access[_.]?key|(?<!max_)(?<!num_)token)"
+# password_file, SECRET_NAME and API_KEY_HEADER say where a secret is or what it's called.
+_ABOUT_IT = (
+    r"(?:name|header|path|file|url|uri|arn|type|field|column|prefix|scope|expiry|ttl|policy|length|limit|count|label)"
+)
+_NAME = rf"(?i:[\w-]{{0,40}}{_WORD}(?![\w-]*{_ABOUT_IT}(?![\w-]))[\w-]{{0,40}})"
 QUOTED_SECRET = re.compile(rf"\b{_NAME}['\"]?\s*[:=]\s*(?P<quote>['\"])(?P<value>[^'\"\n]{{6,}})(?P=quote)")
 PLAIN_SECRET = re.compile(
-    rf"(?m)^\s*(?:export\s+|-\s*)?{_NAME}[ \t]*[:=][ \t]*(?P<value>[^\s'\"#]{{6,}})[ \t]*(?:#.*)?$"
+    rf"(?m)^\s*(?:export\s+|-\s*)?(?:[\w-]{{1,40}}\.){{0,6}}{_NAME}[ \t]*[:=][ \t]*"
+    r"(?P<value>[^\s'\"#]{6,})[ \t]*(?:#.*)?$"
 )
-NAME_WORD = re.compile(r"(?i)password|passwd|pwd|secret|api_?key|access_?key|token")
+# Other ways to give a password, each with its own surroundings.
+_ODD = r"(?=[^\s'\"`]*[\d!@#%^&*+~?])"  # with a digit or a sign, which an ordinary word in a sentence doesn't have
+GIVEN_DIRECTLY = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # os.getenv("DB_PASSWORD", "...") and .option("password", "...")
+        rf"(?:getenv|\.get|\.pop|\.setdefault|\.option|\.config|\.set|\.setProperty)\(\s*['\"](?:[\w-]{{1,40}}\.){{0,6}}{_NAME}['\"]\s*,\s*"
+        r"(?:default\s*=\s*)?(?P<quote>['\"])(?P<value>[^'\"\n]{6,})(?P=quote)",
+        rf"\$\{{{_NAME}:?-(?P<value>[^}}\s'\"]{{6,}})\}}",  # ${DB_PASSWORD:-...}
+        r"(?i)\b(?:PASSWORD|IDENTIFIED\s+BY)\s*=?\s*'(?P<value>[^'\n]{6,})'",  # in SQL
+        rf"(?<![\w-])--{_NAME}(?:=|[ \t]+)(?P<quote>['\"])(?P<value>[^'\"\n]{{6,}})(?P=quote)",
+        rf"(?<![\w-])--{_NAME}(?:=|[ \t]+){_ODD}(?P<value>[^\s'\"`-][^\s'\"`]{{5,}})",
+        r"(?i);\s*(?:password|pwd)\s*=\s*(?P<value>[^\s;'\"]{6,})",  # "Server=db;Password=..."
+        rf"(?i)\bpassword\b[*_]{{0,2}}\s*(?::|=|\bis\b)[*_]{{0,2}}\s*`{_ODD}(?P<value>[^`\s]{{6,}})`",  # in a document
+    )
+)
+NAME_WORD = re.compile(r"(?i)password|passwd|pwd|secret|api_?key|access_?key|token|identified")
 LOOK_BACK, LOOK_AHEAD = 60, 3000
 NOT_A_SECRET = re.compile(
-    r"(?i)[<>{}$%()\[\]]|^(?:change|replace|your|example|dummy|placeholder|test|sample|fake|none|null|true|false"
+    r"(?i)[<>{}()\[\]]|%(?![0-9a-f]{2})|\$[\w{(]|^(?:change|replace|your|example|dummy|placeholder|test|sample|fake|none|null|true|false"
     r"|required|optional|redacted|secret$|password$|pass$|token$|\*+|x+$|\.+$)"
     r"|change[_-]?(?:me|this|it)|choose[_-]|replace[_-]|os\.|env\b"
     r"|[_-]here$|^/"
@@ -56,6 +63,8 @@ SENSITIVE_NAME = (
     r"(?<!CLUSTER)(?<=[A-Z0-9])_(?:KEY|PAT)(?=['\"\]]*[ \t]*[:=])))"
 )
 NAMED = re.compile(SENSITIVE_NAME)
+# Every name above holds one of these, so text without them needs no slower search.
+CORES = ("pass", "pw", "secret", "cred", "author", "dent", "token", "conn", "dsn", "key", "salt", "_pat")
 # The only things ever shown after such a name: a reference or a fixed word, never the value itself. A placeholder
 # needs a password-like name too, as ${DB_PASSWORD} has, because a real password can look like {x7Kq}.
 REFERENCE_TEXT = (
@@ -179,11 +188,18 @@ def named_values(text: str, *, settings_file: bool) -> Iterator[tuple[int, int, 
         line_start = text.rfind("\n", 0, word.start()) + 1
         start = max(line_start, word.start() - LOOK_BACK)
         nearby = text[start : word.end() + LOOK_AHEAD]
-        patterns = [QUOTED_SECRET, PLAIN_SECRET] if settings_file and start == line_start else [QUOTED_SECRET]
+        patterns = [QUOTED_SECRET, *GIVEN_DIRECTLY]
+        if settings_file and start == line_start:
+            patterns.append(PLAIN_SECRET)
         for pattern in patterns:
             match = pattern.search(nearby)
             if match and match.start() <= word.start() - start:
                 yield start + match.start(), start + match.end(), match["value"]
+
+
+def names_a_secret(text: str) -> bool:
+    lowered = text.casefold()
+    return any(core in lowered for core in CORES) and NAMED.search(text) is not None
 
 
 def looks_generated(token: str) -> bool:
@@ -205,7 +221,7 @@ def redact(text: str, values: SecretValues = NO_VALUES) -> str:
     """
     for value in sorted((value for value in values.unusual if value in text), key=len, reverse=True):
         text = text.replace(value, HIDDEN)
-    about_password = NAMED.search(text[:LONGEST_LINE]) is not None
+    about_password = names_a_secret(text[:LONGEST_LINE])
     text, _ = hide(text)
     if about_password:
         for value in sorted((value for value in values.ordinary if value in text), key=len, reverse=True):
@@ -264,13 +280,14 @@ def hide(text: str) -> tuple[str, list[str]]:
     text = CONTROL_CHARACTERS.sub(" ", INSIDE_A_WORD.sub("", text))
     text = PRIVATE_KEY.sub(cover, text)
     escaped = text.replace('\\"', '"')  # JSON inside a shell or YAML string
-    if escaped != text:
-        found: list[str] = []
-        shown = hide_named_values(escaped, found)
-        if found:
-            text, values = shown, [*values, *found]
-    text = hide_named_values(text, values)
-    text = WRITTEN_VALUE.sub(cover_written, text)
+    if names_a_secret(escaped):
+        if escaped != text:
+            found: list[str] = []
+            shown = hide_named_values(escaped, found)
+            if found:
+                text, values = shown, [*values, *found]
+        text = hide_named_values(text, values)
+        text = WRITTEN_VALUE.sub(cover_written, text)
     text = ADDRESS.sub(cover_address, text)
     for pattern in (*OTHER_SECRETS, *SECRET_PATTERNS.values(), *CUT_SHORT):
         text = pattern.sub(cover, text)

@@ -15,8 +15,11 @@ from .secret_lines import quote
 from .settings import SETTINGS_NAME, Exemption, Settings
 from .wording import one_line
 
-NEEDS_SQL_PARSER = ("COR-07", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04")
-NEEDS_YAML_READER = tuple(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11))
+NEEDS_SQL_PARSER = ("COR-07", "COR-21", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04", "DBT-16")
+NEEDS_YAML_READER = (
+    *(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11)),
+    *(f"GHA-{number:02}" for number in range(2, 10)),
+)
 
 
 CHECK_FAILED = "the check failed"
@@ -33,7 +36,7 @@ class Dismissal:
 
     @property
     def needs_a_person(self) -> bool:
-        return self.finding.is_grave and not self.confirmed_by
+        return self.finding.is_grave and not self.finding.on_trial and not self.confirmed_by
 
 
 @dataclass
@@ -42,6 +45,7 @@ class Result:
 
     root: Path
     findings: list[Finding] = field(default_factory=list)
+    trial: list[Finding] = field(default_factory=list)  # from new checks, so shown but never counted
     dismissed: list[Dismissal] = field(default_factory=list)
     known: list[Finding] = field(default_factory=list)
     not_checked: dict[str, str] = field(default_factory=dict)
@@ -108,6 +112,8 @@ def scan(
             reason = redact_reason(exemption.reason, project.secret_values)
             person = redact(exemption.confirmed_by, project.secret_values) if exemption.id == safe.id else ""
             result.dismissed.append(Dismissal(safe, one_line(reason), "the settings file", one_line(person)))
+        elif safe.on_trial:
+            result.trial.append(safe)
         elif baseline and not baseline.isdisjoint((safe.id, safe.fingerprint)):  # before 0.5.0 the id was shorter
             result.known.append(safe)
         else:

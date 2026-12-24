@@ -74,11 +74,13 @@ def add_project_options(command: argparse.ArgumentParser) -> None:
 def explain(rule_id: str | None) -> str:
     if rule_id is None:
         ordered = sorted(rules().values(), key=lambda rule: (RISKS.index(rule.risk), rule.id))
-        return "\n".join(f"{rule.id:8} {rule.risk:9} {rule.title}" for rule in ordered)
+        return "\n".join(f"{rule.id:8} {rule.risk:9} {rule.title}{' (on trial)' * rule.trial}" for rule in ordered)
     rule = rules().get(rule_id.upper())
     if rule is None:
         raise SettingsError(f"There is no rule called '{rule_id}'. Run 'explain' on its own to list them.")
     lines = [f"{rule.id}: {rule.title}", f"Category: {rule.category}", f"Risk: {rule.risk}", f"Source: {rule.source}"]
+    if rule.trial:
+        lines.append("On trial: its findings are shown but not counted, until enough have been judged right")
     if rule.why:
         lines += [f"Why it matters: {rule.why}", f"Fix: {rule.fix}"]
     else:
@@ -123,7 +125,7 @@ def run_scan(options: argparse.Namespace) -> tuple[str, str]:
 def run_checklist(options: argparse.Namespace) -> tuple[str, str]:
     result = scan(options.project, settings_for(options))
     text = blank_review(result, left_out_lines(result.left_out, show_all=True), lab_marks=options.lab_marks)
-    return text, f"questions to answer, and {len(result.findings)} scan findings to confirm"
+    return text, f"questions to answer, and {len(result.findings) + len(result.trial)} scan findings to confirm"
 
 
 def run_report(options: argparse.Namespace) -> tuple[str, str]:

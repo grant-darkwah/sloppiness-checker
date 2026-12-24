@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from ..model import Finding, seal_of
 from ..project import Project, plain_line_ends
 from ..redact import secret_places
+from ..service_keys import MARKERS
 from .registry import by_file, check
 from .sql import PERSONAL
 
@@ -22,7 +23,8 @@ NOT_TEXT = [
     ".ico", ".jar", ".jpeg", ".jpg", ".joblib", ".mp4", ".orc", ".parquet", ".pdf", ".pickle", ".pkl", ".png", ".pptx",
     ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
 ]  # fmt: skip
-MAY_BE_SECRET = re.compile(r"(?i)pass|pwd|secret|key|token|://|AKIA|ASIA|gh[pousr]_|github_pat|xox|sk-|AIza")
+BEGINNINGS = "|".join(re.escape(marker) for markers in MARKERS.values() for marker in markers)
+MAY_BE_SECRET = re.compile(rf"(?i:pass|pwd|secret|key|token|identified)|{BEGINNINGS}")
 UNQUOTED = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
@@ -290,5 +292,5 @@ def unencrypted_connections(project: Project) -> Iterator[Finding]:
                     line.strip()[:90],
                     "certain",
                 )
-            elif address.search(line):
+            elif address.search(line) and not re.search(r"//docs?\.|\braise\b|Error\(|(?i:\bsee\b)", line):  # only a link
                 yield Finding("GOV-12", file.label, number, "This address isn't encrypted", line.strip()[:90], "likely")

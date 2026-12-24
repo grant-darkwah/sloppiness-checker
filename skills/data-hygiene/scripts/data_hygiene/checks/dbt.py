@@ -8,6 +8,7 @@ from pathlib import Path
 from ..model import Finding
 from ..project import Project, SourceFile
 from ..sqltext import Statement, exp, hide_comments, split_statements
+from ..wording import plural
 from ..yamltext import Mapping, entries, read_yaml, section
 from .registry import by_file, check
 
@@ -18,6 +19,9 @@ LOOKS_BACK = re.compile(r"(?i)interval|lookback|look_back|dateadd|date_sub|make_
 ARRIVAL = re.compile(r"(?i)\w*(?:loaded|ingest|arriv|received|batch|extracted|landed)\w*")
 TODAY = re.compile(r"(?i)\b(?:current_date|current_timestamp|localtimestamp|getdate\s*\(\s*\)|now\s*\(\s*\))")
 AUDIT_NAME = re.compile(r"(?i)\bas\s+\"?\w*(?:_at|_ts|_on|loaded|updated|created|run|built|refreshed)\w*")
+RAW_LAYER = re.compile(r"(?i)(?:^|[/_])(?:staging|stg|base|bronze|brz|raw|src|sources?|landing|snapshots?)(?=[/_.])")
+STAGING = re.compile(r"(?i)(?:^|/)(?:staging|stg)/|/stg_[^/]*$")
+SOURCE = re.compile(r"\{\{[^}]*\bsource\s*\(")
 PASSWORDS = {"password", "pass", "token", "private_key"}
 
 
@@ -429,3 +433,40 @@ def results_that_depend_on_today(project: Project) -> Iterator[Finding]:
                 message = "This result depends on the day it runs, so the same input can give another answer"
                 found.append(Finding("DBT-12", model.path, number, message, line.strip()[:90], "likely"))
     yield from by_file(found)
+
+
+@check("DBT-15")
+def raw_tables_read_late(project: Project) -> Iterator[Finding]:
+    """dbt's guide: only the staging layer touches raw tables, so each one is cleaned in one place."""
+    for dbt in dbt_projects(project):
+        layer = any(RAW_LAYER.search(model.path) for model in dbt.models)
+        direct = [
+            (model, match.start())
+            for model in dbt.models
+            if (match := SOURCE.search(hide_comments(model.text))) and not RAW_LAYER.search(model.path)
+        ]
+        for model, place in direct if layer else direct[:1]:
+            line = model.line_of(place)
+            message = "This model reads a raw table directly, so the cleaning in the staging layer is skipped"
+            if not layer:
+                message = f"There's no staging layer: {plural(len(direct), 'model')} read raw tables directly"
+            sure = "likely" if MART.search(model.path) else "possible"
+            yield Finding("DBT-15", model.path, line, message, model.line(line).strip()[:90], sure)
+
+
+@check("DBT-16")
+def staging_does_too_much(project: Project) -> Iterator[Finding]:
+    for _, model in each_model(project):
+        # dbt allows a join in staging when small "base" models have cleaned each part first.
+        if not STAGING.search(model.path) or re.search(r"(?i)(?:^|/)base/|\bbase_\w+", f"{model.path} {model.text}"):
+            continue
+        query = query_of(model)
+        if query is None or query.tree is None:
+            continue
+        joins = [join for join in query.tree.find_all(exp.Join) if join.args.get("on") or join.args.get("using")]
+        groups = list(query.tree.find_all(exp.Group))
+        if joins or groups:
+            what = "joins tables" if joins else "groups rows"
+            line = line_matching(model, r"(?i)\bjoin\b" if joins else r"(?i)\bgroup\s+by\b")
+            message = f"This staging model {what}, so other models can't reuse the cleaned rows"
+            yield Finding("DBT-16", model.path, line, message, model.line(line).strip()[:90])

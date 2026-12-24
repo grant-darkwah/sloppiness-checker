@@ -8,17 +8,33 @@ from ..model import Finding
 from ..project import Project, SourceFile
 from .registry import by_file, check
 
-FENCE = re.compile(r"^\s*(?:```|~~~)")
+FENCE = re.compile(r"^(?P<indent>\s*)(?P<marks>`{3,}|~{3,})(?P<kind>.*)$")
+
+
+def code_blocks(file: SourceFile) -> tuple[set[int], int]:
+    """The lines inside code blocks, and the first line of a block that's never closed (or 0)."""
+    inside, opened, start, unclosed = set(), None, 0, 0
+    for number, line in enumerate(file.lines, 1):
+        fence = FENCE.match(line)
+        if fence and opened is None:
+            opened, start = fence, number
+        elif fence and fence["marks"].startswith(opened["marks"]) and not fence["kind"].strip():
+            # Marks that are much further in belong to an example inside the block.
+            if len(fence["indent"]) <= len(opened["indent"]) + 3:
+                inside.add(number)
+                opened = None
+                continue
+        elif fence and fence["marks"] == opened["marks"] and fence["indent"] == opened["indent"]:
+            unclosed, opened, start = unclosed or start, fence, number  # a second block starts before the first ends
+        if opened is not None:
+            inside.add(number)
+    return inside, unclosed or (start if opened is not None else 0)
 
 
 def prose(file: SourceFile) -> Iterator[tuple[int, str]]:
     """Lines outside code blocks."""
-    inside = False
-    for number, line in enumerate(file.lines, 1):
-        if FENCE.match(line):
-            inside = not inside
-        elif not inside:
-            yield number, line
+    inside, _ = code_blocks(file)
+    yield from ((number, line) for number, line in enumerate(file.lines, 1) if number not in inside)
 
 
 def is_template(file: SourceFile) -> bool:
@@ -213,9 +229,9 @@ def leftovers(project: Project) -> Iterator[Finding]:
 @check("DOC-02")
 def cut_off_documents(project: Project) -> Iterator[Finding]:
     for file in project.documents:
-        fences = [number for number, line in enumerate(file.lines, 1) if FENCE.match(line)]
-        if len(fences) % 2:
-            yield Finding("DOC-02", file.path, fences[-1], "A code block is opened but never closed", "", "certain")
+        _, unclosed = code_blocks(file)
+        if unclosed:
+            yield Finding("DOC-02", file.path, unclosed, "A code block is opened but never closed", "", "certain")
             continue
         last = next((line.strip() for line in reversed(file.lines) if line.strip()), "")
         is_prose = len(last.split()) > 6 and not re.match(r"[|#>`\-*=+<!\[]|\d+[.)]", last)

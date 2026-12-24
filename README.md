@@ -61,7 +61,7 @@ Results are saved in `~/data-hygiene-reviews/`.
 To install the skill, or move it to another version, run this from here with a released version:
 
 ```bash
-tools/install.sh v0.5.0
+tools/install.sh v0.6.0
 ```
 
 It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
@@ -77,12 +77,15 @@ A project's own settings can leave files out or dismiss findings, so every repor
 - **Dismissed findings:** the rule, file, line and reason, and whether the settings file or the AI review dismissed it.
 - **Dismissed critical findings and possible passwords:** these stay under "Needs a person to confirm" until somebody checks that one finding and adds their name. If the password or its line changes later, it needs confirming again. About 1 change in 256 goes unnoticed, because a longer id would help somebody guess the password.
 - **Findings hidden by a baseline:** how many, and how many of them are critical.
+- **New checks on trial:** what they found is listed in a section of its own, and isn't in any count. See below.
 
 `skills/data-hygiene/SKILL.md` shows the settings.
 
 ## What it covers
 
-- `docs/rules.md` lists 168 rules. The scanner checks 101 of them, and the AI review answers 72 questions; a few rules get both. The dbt and Airflow ones are used only when a project has those tools. Every report counts the rules it didn't check, so silence isn't a pass.
+- `docs/rules.md` lists 211 rules. The scanner checks 131 of them, and the AI review answers 85 questions; a few rules get both. Every report counts the rules it didn't check, so silence isn't a pass.
+- The rules for dbt, Airflow, Power BI and GitHub Actions are used only when a project has those tools. A Power BI model can be read only when it's saved as a Power BI project (`.pbip`), not as a `.pbix` file.
+- **New scanner checks start on trial.** Their findings are shown but never counted, and they can't change the marks or a baseline. One counts once the AI review confirms it. A check leaves the trial when its false alarms have been measured and are at most 1 in 5. `docs/trials.md` has the results.
 - Findings are likely problems, not verdicts. Look at the code before you change anything.
 - `docs/scoring.md` has the scoring formula and the accuracy results.
 
@@ -93,7 +96,7 @@ A project's own settings can leave files out or dismiss findings, so every repor
 ./check
 ```
 
-`check` runs the style check and every test file at the same time, in about 30 seconds.
+`check` runs the style check and every test file at the same time, in about a minute.
 
 ## Make a change
 

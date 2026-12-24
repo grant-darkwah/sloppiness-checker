@@ -128,7 +128,8 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
     if result.not_chosen:
         lines.append(f"{plural(result.not_chosen, 'rule')}: in categories you didn't choose")
     if unused := sorted(set(PACKS.values()) - result.packs):
-        lines.append(f"The rules for {' and '.join(unused)} weren't used, because the project has none")
+        listed = " and ".join([", ".join(unused[:-1]), unused[-1]] if len(unused) > 1 else unused)
+        lines.append(f"The rules for {listed} weren't used, because the project has none")
     lines += [f"Git history or file list incomplete: {redact(problem)}" for problem in result.git_problems]
     return lines
 
@@ -144,6 +145,8 @@ def not_counted(result: Result) -> list[str]:
         lines.append(f"{plural(waiting, 'serious finding')} dismissed, which {still}")
     if settled:
         lines.append(f"{plural(settled, 'finding')} dismissed with a reason, listed below")
+    if result.trial:
+        lines.append(f"{plural(len(result.trial), 'finding')} from new checks on trial, listed below")
     if result.known:
         lines.append(f"{plural(len(result.known), 'older finding')} hidden by the baseline: {risks_in(result.known)}")
     for count, what in (
@@ -185,6 +188,11 @@ TO_CONFIRM = (
 )
 
 
+ON_TRIAL = "New checks on trial"
+TRIAL_MEANS = (
+    "These checks are new and may be wrong more often than the others. Look at what they found, but it isn't in the"
+    " count, the marks or a baseline. One counts once the AI review confirms it."
+)
 REPEATED = "Counted once, because the scanner has the same rule on the same line"
 
 
@@ -208,17 +216,12 @@ def as_markdown(result: Result, *, show_all: bool = False) -> str:
             continue
         out += ["", f"## {HEADINGS[risk]}"]
         for rule_id, items in groups:
-            rule = rules()[rule_id]
-            out += ["", f"### {rule_id}: {rule.title}", "", f"*{rule.category}*", ""]
-            shown = places_shown(items, risk, show_all=show_all)
-            for item in shown:
-                evidence = f" {safe_code(item.evidence)}" if item.evidence else ""
-                place = safe_code(without_password(item.location))
-                others = also(item, safe_code)
-                out.append(f"- {place} ({item.confidence}): {prose(item.message)}.{evidence}{others}")
-            if len(items) > len(shown):
-                out.append(f"- and {len(items) - len(shown)} more places (use `--all` to list them)")
-            out += ["", f"**Why it matters:** {rule.why}", "", f"**Fix:** {rule.fix}"]
+            out += rule_in_markdown(rule_id, items, risk, show_all=show_all)
+    if result.trial:
+        out += ["", f"## {ON_TRIAL}", "", TRIAL_MEANS]
+        for risk in RISKS:
+            for rule_id, items in grouped(result.trial, risk):
+                out += rule_in_markdown(rule_id, items, risk, show_all=show_all, note=f", {risk} risk")
     if settled := [item for item in result.dismissed if not item.needs_a_person]:
         out += ["", "## Dismissed findings", "", *(f"- {dismissal_line(item, safe_code)}" for item in settled)]
     if result.rejected:
@@ -229,6 +232,31 @@ def as_markdown(result: Result, *, show_all: bool = False) -> str:
     out += ["", "## Not checked", ""]
     out += [f"- {line}" for line in limits(result, show_all=show_all, name=safe_code)]
     return "\n".join(out) + "\n"
+
+
+def rule_in_markdown(rule_id: str, items: list[Finding], risk: str, *, show_all: bool, note: str = "") -> list[str]:
+    """One rule, the places that break it, why it matters and how to fix it."""
+    rule = rules()[rule_id]
+    out = ["", f"### {rule_id}: {rule.title}", "", f"*{rule.category}{note}*", ""]
+    shown = places_shown(items, risk, show_all=show_all)
+    for item in shown:
+        evidence = f" {safe_code(item.evidence)}" if item.evidence else ""
+        place = safe_code(without_password(item.location))
+        out.append(f"- {place} ({item.confidence}): {prose(item.message)}.{evidence}{also(item, safe_code)}")
+    if len(items) > len(shown):
+        out.append(f"- and {len(items) - len(shown)} more places (use `--all` to list them)")
+    return [*out, "", f"**Why it matters:** {rule.why}", "", f"**Fix:** {rule.fix}"]
+
+
+def rule_in_terminal(rule_id: str, items: list[Finding], risk: str, *, show_all: bool, note: str = "") -> list[str]:
+    rule = rules()[rule_id]
+    out = [f"  {rule_id}  {rule.title}{note}"]
+    shown = places_shown(items, risk, show_all=show_all)
+    for f in shown:
+        out.append(f"    - {one_line(without_password(f.location))} ({f.confidence}): {f.message}.{also(f)}")
+    if len(items) > len(shown):
+        out.append(f"    - and {len(items) - len(shown)} more places (use --all)")
+    return [*out, f"    Why: {rule.why}", f"    Fix: {rule.fix}", ""]
 
 
 def places_shown(items: list[Finding], risk: str, *, show_all: bool) -> list[Finding]:
@@ -247,15 +275,12 @@ def as_terminal(result: Result, *, show_all: bool = False) -> str:
         if groups:
             out += [HEADINGS[risk].upper(), ""]
         for rule_id, items in groups:
-            rule = rules()[rule_id]
-            out.append(f"  {rule_id}  {rule.title}")
-            shown = places_shown(items, risk, show_all=show_all)
-            for f in shown:
-                place = one_line(without_password(f.location))
-                out.append(f"    - {place} ({f.confidence}): {f.message}.{also(f)}")
-            if len(items) > len(shown):
-                out.append(f"    - and {len(items) - len(shown)} more places (use --all)")
-            out += [f"    Why: {rule.why}", f"    Fix: {rule.fix}", ""]
+            out += rule_in_terminal(rule_id, items, risk, show_all=show_all)
+    if result.trial:
+        out += [ON_TRIAL.upper(), f"  {TRIAL_MEANS}", ""]
+        for risk in RISKS:
+            for rule_id, items in grouped(result.trial, risk):
+                out += rule_in_terminal(rule_id, items, risk, show_all=show_all, note=f" ({risk} risk)")
     if settled := [item for item in result.dismissed if not item.needs_a_person]:
         out += ["DISMISSED FINDINGS", *(f"  - {dismissal_line(item)}" for item in settled), ""]
     if result.rejected:
@@ -299,6 +324,7 @@ def json_content(result: Result) -> dict:
         "files_judged": result.files_judged,
         "counts": {risk: result.count(risk) for risk in RISKS},
         "findings": [entry_for(f) for f in result.findings],
+        "trial": [entry_for(f) for f in result.trial],
         "dismissed": [dismissed_entry(item) for item in result.dismissed],
         "in_baseline": len(result.known),
         "in_baseline_by_risk": by_risk(result.known),

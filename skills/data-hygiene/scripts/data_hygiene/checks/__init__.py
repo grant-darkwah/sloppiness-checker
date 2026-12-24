@@ -8,11 +8,15 @@ from . import (  # noqa: F401
     evidence,
     governance,
     limits,
+    power_bi,
     python_code,
     repository,
+    risky_sql,
     shell,
     sql,
     structure,
+    testing,
+    workflows,
 )
 from .registry import CHECKS, covered_rules, run_checks
 

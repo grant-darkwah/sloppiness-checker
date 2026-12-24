@@ -1,6 +1,6 @@
 ---
 name: data-hygiene
-description: Reviews a data engineering project (SQL, Python, dbt, Airflow, shell, notebooks, Docker, documents) for sloppiness and production risks, with a scanner and an AI review. It ranks the problems by risk and suggests a fix for each. When asked, it also estimates lab marks. Use when the user asks to check, review, audit, grade or tidy a data engineering lab or pipeline project, or asks if it's ready to submit. Also use it to check a project against its lab brief, or to learn from a real review that came back.
+description: Reviews a data engineering project (SQL, Python, dbt, Airflow, Power BI, GitHub Actions, shell, notebooks, Docker, documents) for sloppiness and production risks, with a scanner and an AI review. It ranks the problems by risk and suggests a fix for each. When asked, it also estimates lab marks. Use when the user asks to check, review, audit, grade or tidy a data engineering lab or pipeline project, or asks if it's ready to submit. Also use it to check a project against its lab brief, or to learn from a real review that came back.
 argument-hint: "[project folder] [quick]"
 ---
 
@@ -33,6 +33,7 @@ In every command below, `hygiene` means `"${CLAUDE_SKILL_DIR}/scripts/hygiene"`.
    - anything under "Needs a person to confirm", first. Say who dismissed it and why, and ask the user to look. Never confirm one yourself
    - problems in risk order: file and line, why it matters, and a fix written for this project's own code or text
    - what the report leaves out: dismissed findings, findings hidden by a baseline, and files that were excluded, supplied, ignored by git or not readable
+   - findings from new checks on trial, after the rest. Say that they aren't counted, and that these checks may be wrong more often. One that the AI review confirmed is already among the ordinary problems
    - which rules weren't checked
    - only with `--lab-marks`: expected and worst case marks, called an experimental estimate, with the reason for each category
    - where the results are saved

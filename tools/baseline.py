@@ -36,16 +36,21 @@ def scan(name: str, place: dict, work: Path) -> tuple[str, float]:
     return name, time.monotonic() - start
 
 
+def listed(report: dict) -> list[dict]:
+    """Every finding. One from a check on trial has "trial" as its risk, so that it's never taken for a counted one."""
+    return [*report["findings"], *({**f, "risk": "trial"} for f in report.get("trial", []))]
+
+
 def marks(report: dict) -> Counter:
     """Each finding by rule, file and line. The wording and the evidence are left out, since they may be improved."""
-    return Counter((f["rule"], f["path"], f["line"], f["risk"]) for f in report["findings"])
+    return Counter((f["rule"], f["path"], f["line"], f["risk"]) for f in listed(report))
 
 
 def wording(report: dict) -> set[tuple[str, ...]]:
     """What a reader sees of each finding, to notice when only the wording or the confidence changed."""
     return {
         (f["rule"], f["path"], str(f["line"]), f["risk"], f["confidence"], f["message"], f["evidence"])
-        for f in report["findings"]
+        for f in listed(report)
     }
 
 
@@ -66,7 +71,8 @@ def main() -> int:
         for name, seconds in timings.items():
             text = (work / f"{name}.json").read_text(encoding="utf-8")
             today, saved = marks(json.loads(text)), FOLDER / f"{name}.json"
-            print(f"{name:8} {today.total():4} findings  {seconds:5.1f}s", end="")
+            on_trial = sum(count for (*_, risk), count in today.items() if risk == "trial")
+            print(f"{name:8} {today.total() - on_trial:4} findings, {on_trial:3} on trial  {seconds:5.1f}s", end="")
             if options.save:
                 saved.write_text(text, encoding="utf-8")
                 print("  saved")

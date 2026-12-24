@@ -71,6 +71,29 @@ with DAG(
     build = BashOperator(task_id="build", bash_command=f"{DBT} build --project-dir /opt/airflow/dbt")
     fresh >> build
 ''',
+    "tests/test_dags.py": '''"""Airflow has to be able to load every DAG."""
+
+from pathlib import Path
+
+from airflow.dag_processing.dagbag import DagBag
+
+
+def test_every_dag_loads():
+    assert DagBag(Path(__file__).parents[1] / "dags").import_errors == {}
+''',
+    ".github/workflows/check.yml": """name: check
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --tag fares .
+      - run: docker run --rm fares python -m pytest tests
+""",
     "dbt/dbt_project.yml": """name: gobird
 version: "1.0"
 profile: gobird

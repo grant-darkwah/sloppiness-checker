@@ -6,6 +6,7 @@ Each entry is rule: (files that break it, files that don't). A third item lists 
 import json
 
 from pipeline_examples import PIPELINE_EXAMPLES
+from topic_examples import TOPIC_EXAMPLES
 
 FENCE = "```"
 # Joined at run time, so this file never contains anything that looks like a real secret.
@@ -261,7 +262,7 @@ EXAMPLES = {
     "REP-11": ({"Dockerfile": "FROM python:latest\n"}, {"Dockerfile": "FROM python:3.14-slim AS base\nFROM base\n"}),
     "REP-14": (
         {"tests/test_a.py": "def test_a():\n    assert run()\n"},
-        {"tests/test_a.py": "def test_a():\n    assert run()\n", ".github/workflows/test.yml": "on: push\n"},
+        {"tests/test_a.py": "def test_a():\n    assert run()\n", ".github/workflows/test.yml": "on: push\njobs:\n  test:\n    steps:\n      - run: pytest\n"},
     ),
     "REP-15": ({"notes.md": "Saved to /home/ama/project/out.csv\n"}, {"notes.md": "Saved to out.csv\n"}),
     # Performance
@@ -291,6 +292,7 @@ COPIED = "Our shop in Ghana handles about 4,000 orders a day, with one developer
 REGISTER = "# Register\n\n| Place | Owner | What data |\n|---|---|---|\n| Laptops | {} | names, phones |\n"
 SPARK = "from pyspark.sql import SparkSession\nspark = SparkSession.builder.getOrCreate()\n"
 EXAMPLES.update(PIPELINE_EXAMPLES)
+EXAMPLES.update(TOPIC_EXAMPLES)
 EXAMPLES.update(
     {
         "GOV-04": ({"improvement.md": REGISTER.format("Ama Example")}, {"improvement.md": REGISTER.format("Head of Operations")}),

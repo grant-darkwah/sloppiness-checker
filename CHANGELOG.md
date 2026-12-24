@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 (24 December 2026)
+
+The checker now covers five more topics: data transformation and orchestration, Power BI, data governance and security, GitHub Actions, and testing. The rules follow guides from Microsoft, GitHub, dbt, Airflow and Databricks, which `docs/rules.md` links to.
+
+- **43 new rules**, for 211 in total: 30 checks for the scanner and 13 questions for the AI review.
+- **New scanner checks start on trial.** What they find is shown in its own section but isn't counted, doesn't change the marks or a baseline, and can't block anything. One finding counts once the AI review confirms it. Two of the 30 already count, because two independent reviewers judged their findings on public projects. `docs/trials.md` has the results.
+- **Risky database commands:** `DELETE` or `UPDATE` with no `WHERE`, tables dropped or emptied and not filled again, tables joined with nothing to link them, and access given to everyone. Clearing a table and loading it again is left alone.
+- **Power BI:** models saved as a Power BI project are read, for divisions by zero, ids that get added up, missing date tables, servers written into queries and more. A `.pbix` file can't be read, and the report says so.
+- **GitHub Actions:** what a workflow may do, code from strangers, hidden failures, untested releases and stored cloud keys.
+- **The password finder knows 24 more kinds of key**, such as GitLab, Databricks, Azure and Stripe. It also finds passwords given as a default, on a command line, in SQL, in a connection text or in a document. It no longer reports names and file paths, such as `secret_name`. **You may see new findings for passwords that were always there.**
+- **Tests that no workflow runs** are now reported (REP-14). Before, any workflow was enough.
+- **Fewer false alarms:** retries and alerts for Airflow tasks that do nothing, code marks shown inside a code block, and links in error messages.
+- **Faster on big SQL files.** Hiding passwords took over half the time for one project with a 350 KB file.
+
+Known limits: 28 checks are still on trial, and 14 of them found nothing in the public projects, so nothing is known about their false alarms. A review, trace or baseline file with the wrong structure still stops the tool with a Python error.
+
 ## 0.5.0 (24 December 2026)
 
 A report now says everything it leaves out, near the top.

@@ -26,8 +26,10 @@ DATA_SUFFIXES = {".csv", ".tsv", ".parquet", ".avro", ".orc", ".jsonl", ".ndjson
 TEXT_SUFFIXES = {
     ".py", ".sql", ".sh", ".bash", ".md", ".txt", ".log", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
     ".json", ".ipynb", ".example", ".sample", ".template", ".env", ".dbml", ".dbdiagram", ".properties",
-    ".tf", ".xml", ".html", ".css", ".js", "",
+    ".tf", ".xml", ".html", ".css", ".js", ".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pq", ".dax", "",
 }  # fmt: skip
+POWER_BI_SUFFIXES = {".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pbix", ".pbit"}
+WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 
 
 def covering(path: str, places: Iterable[str]) -> str | None:
@@ -368,7 +370,15 @@ class Project:
             used.add("dbt")
         if any(re.search(r"(?m)^\s*(?:from|import)\s+airflow\b", file.text) for file in self.python):
             used.add("Airflow")
+        if any(Path(path).suffix.lower() in POWER_BI_SUFFIXES for path in self.paths):
+            used.add("Power BI")
+        if any(WORKFLOW.fullmatch(path) for path in self.paths):
+            used.add("GitHub Actions")
         return used
+
+    @cached_property
+    def workflows(self) -> list[SourceFile]:
+        return [file for file in self._own((".yml", ".yaml")) if WORKFLOW.fullmatch(file.path)]
 
     @cached_property
     def compose(self) -> list[SourceFile]:

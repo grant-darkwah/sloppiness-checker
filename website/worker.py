@@ -12,7 +12,15 @@ from data_hygiene.grading import WEIGHTS, grade  # noqa: E402 - needs the path a
 from data_hygiene.model import CATEGORIES, RISKS, Finding, rules, rules_in  # noqa: E402
 from data_hygiene.project import SUPPLIED_FOLDERS, Project, SourceFile  # noqa: E402
 from data_hygiene.redact import HIDDEN, redact  # noqa: E402
-from data_hygiene.report import HEADINGS, as_markdown, dismissal_line, grouped, limits, not_counted  # noqa: E402
+from data_hygiene.report import (  # noqa: E402
+    HEADINGS,
+    TRIAL_MEANS,
+    as_markdown,
+    dismissal_line,
+    grouped,
+    limits,
+    not_counted,
+)
 from data_hygiene.scanner import Result, scan  # noqa: E402
 from data_hygiene.settings import SettingsError, load_settings, named_places  # noqa: E402
 from data_hygiene.wording import json_text, plural, without_password  # noqa: E402
@@ -106,20 +114,22 @@ def marks_in_report(marks: list[dict]) -> str:
     )  # fmt: skip
 
 
+def by_rule(findings: list[Finding], files: dict[str, SourceFile]) -> list[dict]:
+    """Each broken rule with its places, most serious first."""
+    return [
+        {
+            "rule": rule_id, "title": rules()[rule_id].title, "category": rules()[rule_id].category, "risk": risk,
+            "why": rules()[rule_id].why, "fix": rules()[rule_id].fix, "count": len(found),
+            "places": [place(finding, files) for finding in found[:MOST_PLACES]],
+        }
+        for risk in RISKS
+        for rule_id, found in grouped(findings, risk)
+    ]  # fmt: skip
+
+
 def for_page(result: Result, project: Project, chosen: list[str], *, lab_marks: bool) -> dict:
     """Everything the page shows, already grouped and in order."""
     files = files_by_label(project)
-    problems = []
-    for risk in RISKS:
-        for rule_id, found in grouped(result.findings, risk):
-            rule = rules()[rule_id]
-            problems.append(
-                {
-                    "rule": rule_id, "title": rule.title, "category": rule.category, "risk": risk,
-                    "why": rule.why, "fix": rule.fix, "count": len(found),
-                    "places": [place(finding, files) for finding in found[:MOST_PLACES]],
-                }
-            )  # fmt: skip
     marks = marks_lost(result, chosen) if lab_marks else []
     return {
         "counts": {risk: result.count(risk) for risk in RISKS},
@@ -127,7 +137,9 @@ def for_page(result: Result, project: Project, chosen: list[str], *, lab_marks: 
         "headings": HEADINGS,
         "files_read": result.files_read,
         "tools": sorted(result.packs),
-        "problems": problems,
+        "problems": by_rule(result.findings, files),
+        "trial": by_rule(result.trial, files),
+        "trial_means": TRIAL_MEANS,
         "to_confirm": [dismissal_line(item) for item in result.to_confirm],
         "dismissed": [dismissal_line(item) for item in result.dismissed if not item.needs_a_person],
         "not_counted": not_counted(result),
