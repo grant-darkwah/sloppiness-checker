@@ -9,7 +9,7 @@ Sturdier, faster, and ready for automatic checks. The scanner finds the same thi
 - **`--fail-on critical` or `--fail-on high`** makes `scan` and `report` exit with 1, so an automatic check can stop a change. A dismissed critical finding that no person has confirmed still fails, and so does a check that broke.
 - **`ai_review = false`** in a project's settings turns the AI review off, for code that mustn't be shared with an AI service.
 - **`docs/security.md`** says what the checker reads, what it sends, and how it treats a project you don't trust.
-- **About twice as fast.** Projects with about 100 files take 3 to 5 seconds on a laptop, and one with 402 takes about 11. The findings of 29 projects were compared, and all are the same.
+- **About twice as fast.** Projects with about 100 files take 3 to 5 seconds on a laptop that isn't busy, and one with 402 takes about 11. The findings of 29 projects were compared, and all are the same.
 - A place that can't be written to is refused before the scan, not after it.
 
 ## 0.6.0 (24 December 2026)

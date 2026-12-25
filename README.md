@@ -35,10 +35,10 @@ You need Python 3.11 or later (built and tested on 3.14) and Git, on Linux, macO
    .venv/bin/python -m pip install -r requirements.txt
    ```
 
-3. Try it on its own folder:
+3. Check that it works. This prints its version:
 
    ```bash
-   .venv/bin/python skills/data-hygiene/scripts/hygiene.py scan .
+   .venv/bin/python skills/data-hygiene/scripts/hygiene.py --version
    ```
 
 On Ubuntu or Debian, step 2 may ask you to install `python3-venv` first. If something is missing later, the checker stops and shows these steps again.
@@ -67,7 +67,7 @@ From this folder:
 
 Use `--supplied` for anything the lab gave you, so it isn't judged as your work. `skills/data-hygiene/SKILL.md` lists the other options.
 
-A project with 100 files takes about 5 seconds, and one with 400 about 10 to 20. A long git history or very large SQL files take longer.
+On a laptop, a project with 100 files takes about 5 seconds and one with 400 about 10. A busy or hot laptop can take three times as long, and so can a long git history or very large SQL files.
 
 ## Stop a change with serious problems
 
