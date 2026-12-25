@@ -56,27 +56,30 @@ class LeftOut(Visible):
         with project({"a.py": "total = 1\n", "archive/old.sql": "SELECT 1;\n", SETTINGS: 'exclude = ["archive/"]\n'}) as folder:
             self.assert_in_every_scan(folder, "archive/old.sql", "exclude")
 
-    def test_the_reviewer_is_told_what_is_not_on_the_main_branch(self):
-        def branches(folder):
-            code, shown, error = run("checklist", folder)
-            self.assertEqual(code, 0, error)
-            return " ".join(json.loads(shown)["branches"])
+    def test_work_that_is_not_on_the_main_branch_is_mentioned(self):
+        def told(folder):
+            shown = json.loads(run("checklist", folder)[1])["not_on_main_branch"]
+            self.assertEqual(scan_json(folder)["not_on_main_branch"], shown)
+            for name in ("markdown", "terminal"):
+                self.assertEqual("Before you hand it in" in run("scan", folder, "--format", name)[1], bool(shown))
+            return shown
 
         with project({"a.py": "total = 1\n"}) as folder:
-            self.assertEqual(branches(folder), "")
+            self.assertEqual(told(folder), "")
             git(folder, "init", "-q", "-b", "main")
-            self.assertEqual(branches(folder), "")
+            self.assertEqual(told(folder), "")
             commit(folder)
-            self.assertIn("branch, main, that aren't on the main branch, main: 0.", branches(folder))
+            self.assertEqual(told(folder), "")
             git(folder, "checkout", "-q", "-b", "report")
             commit(folder, "docs: add the report")
+            self.assertIn("1 commit on report isn't on the main branch, main,", told(folder))
             commit(folder, "docs: finish the report")
-            self.assertIn("branch, report, that aren't on the main branch, main: 2.", branches(folder))
+            self.assertIn("2 commits on report aren't on the main branch, main,", told(folder))
             git(folder, "update-ref", "refs/remotes/origin/final", "HEAD~1")
             git(folder, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/final")
-            self.assertIn("the main branch, origin/final: 1.", branches(folder))
+            self.assertIn("1 commit on report isn't on the main branch, origin/final,", told(folder))
             git(folder, "checkout", "-q", "--detach")
-            self.assertIn("isn't known", branches(folder))
+            self.assertEqual(told(folder), "")
 
     def test_text_for_people_is_not_called_unreadable_sql(self):
         page = 'title("Select a film to see its rating and genre.")\nhint("Select a store, a month or a product "\n     "to compare them.")\n'
@@ -93,6 +96,13 @@ class LeftOut(Visible):
         }.items():  # fmt: skip
             with self.subTest(text=text):
                 self.assertEqual(Statement("page.py", 1, text, embedded=True).is_a_sentence, wanted)
+
+    def test_a_supplied_folder_is_listed_once(self):
+        with project({"a.py": "total = 1\n", "starter/old.sql": "SELECT 1;\n"}) as folder:
+            for given in ("starter", "starter/"):
+                with self.subTest(given=given):
+                    supplied = scan_json(folder, "--supplied", given)["left_out"]["supplied"]
+                    self.assertEqual(list(supplied.values()), [["starter/old.sql"]])
 
     def test_an_exclude_that_matches_nothing_is_mentioned(self):
         with project({"a.py": "total = 1\n", SETTINGS: 'exclude = ["*.sql"]\n'}) as folder:

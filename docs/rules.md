@@ -325,7 +325,7 @@ The scanner uses the Power BI and GitHub Actions rules only when the project has
 
 ## One open question for each category
 
-`COR-00`, `REL-00`, `DQ-00`, `GOV-00`, `STR-00`, `REP-00`, `READ-00` and `DOC-00` ask the AI review what the other rules missed. Each has the title "Nothing else wrong that the other rules don't cover" and a medium risk.
+`COR-00`, `REL-00`, `DQ-00`, `GOV-00`, `STR-00`, `REP-00`, `READ-00` and `DOC-00` ask the AI review what the other rules missed. Each has the title "Problems that the other rules don't cover" and a medium risk.
 
 ## Rules for your remaining labs
 

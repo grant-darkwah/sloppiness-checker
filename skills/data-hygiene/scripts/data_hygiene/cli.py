@@ -14,7 +14,7 @@ from .inputs import InputError, read_json, read_text
 from .model import CATEGORIES, RISKS, rules, rules_in
 from .project import SUPPLIED_FOLDERS, Project
 from .redact import redact
-from .report import FORMATS, as_markdown, json_content, left_out_lines, risks_in
+from .report import FORMATS, as_markdown, json_content, left_out_lines, missing_from_main, risks_in
 from .review import blank_review, combine, load_review
 from .scanner import CHECK_FAILED, Result, load_baseline, save_baseline, scan
 from .settings import Settings, SettingsError, load_settings, named_places, why_no_ai
@@ -206,10 +206,9 @@ def run_scan(options: argparse.Namespace) -> Outcome:
 
 
 def run_checklist(options: argparse.Namespace) -> Outcome:
-    settings = settings_for(options)
-    result, branches = scan(options.project, settings), open_project(options, settings).branch_facts()
+    result = scan(options.project, settings_for(options))
     left_out = left_out_lines(result.left_out, show_all=True)
-    text = blank_review(result, left_out, branches, lab_marks=options.lab_marks)
+    text = blank_review(result, left_out, missing_from_main(result), lab_marks=options.lab_marks)
     to_judge = len(result.findings) + len(result.trial)
     return Outcome(text, f"questions to answer, and {to_judge} scan findings to confirm")
 

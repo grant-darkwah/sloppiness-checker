@@ -8,7 +8,7 @@ What the checker reads, what it sends, and how it treats a project you don't tru
 |---|---|---|
 | Scanner | Code, settings and documents in the folder you name, its git history, and the first line of each `.csv` file, to look for columns of personal data | A file named `.env`, `.env.local`, `.env.prod`, `.env.dev` or `.env.test`, the data in files such as `.csv` and `.parquet`, files over 2 MB, links, and folders such as `node_modules` |
 | Website | The same, for the public GitHub project you paste | Private projects |
-| AI review | Anything in the folder, because Claude opens the files itself | Nothing is off limits, not even `.env` |
+| AI review | Anything in the folder, because Claude opens the files itself | It's told not to open `.env` or other files with real logins, but nothing locks them |
 
 - Every report lists what the scanner didn't open.
 - The scanner does search old versions of files in git for passwords, and that includes a `.env` file that was once committed.

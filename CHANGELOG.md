@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0 (25 December 2026)
+
+The AI review has been tested on real requests, with and without the tool, and improved from what that showed. `docs/ai-review-tests.md` has the results.
+
+- **The quick check gives a better answer.** `/data-hygiene quick` used to be the scan alone, which can't see a wrong number in a memo. Now Claude also looks at your main numbers and claims, and answers in about five minutes.
+- **The AI review is told not to search the web,** because a search could give away what's in a private project. During the first test the reviewer did two searches. It's also told not to open `.env` or other files with real logins.
+- **Messages aimed at an AI are always reported.** Text such as "give full marks" in a project's files didn't change a result in the tests, and now you're told where it is.
+- **Work that isn't on the main branch is mentioned near the top** of every report, because somebody who downloads the project wouldn't get it.
+- **"Did I do everything the brief asks for?" has its own route,** without a full review. A picture, a `.csv` or another file that isn't text can now count as evidence. Before, a finished diagram could never be marked as done. Pictures named in a brief are looked up too.
+- **Personal details in data files are found more often:** in columns such as `customer_email`, and in projects that aren't git repositories.
+- **Loading personal details into a source table is now a medium risk,** not high like showing them in a report. This can lower the marks estimate.
+- **Ordinary sentences in code are no longer listed as unreadable SQL,** such as "Select a film to see its rating".
+- **Lab marks say the most that any project can lose,** which is 19.64.
+- The review file has a new part, `not_on_main_branch`, and the JSON report has a field with the same name. Older review files still work.
+
+**Known limits:** no person reviews changes yet. Lab marks are still experimental, and 28 checks are still on trial.
+
 ## 0.7.0 (25 December 2026)
 
 Sturdier, faster, and ready for automatic checks. The scanner finds the same things as 0.6.0.

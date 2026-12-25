@@ -231,7 +231,7 @@ def personal_data_in_samples(project: Project) -> Iterator[Finding]:
     for path in project.paths:
         if (
             path.lower().endswith((".csv", ".tsv"))
-            and path in project.tracked
+            and (path in project.tracked or not project.has_git)
             and not is_made_up
             and not project.is_supplied(path)
         ):
@@ -244,7 +244,8 @@ def personal_data_in_samples(project: Project) -> Iterator[Finding]:
             if personal:
                 folders.setdefault(path.rpartition("/")[0], (path, personal))
     for path, personal in folders.values():
-        message = f"Committed data has personal columns ({', '.join(personal)}), and nothing says it's made up"
+        kind = "Committed data" if project.has_git else "A data file"
+        message = f"{kind} has personal columns ({', '.join(personal)}), and nothing says it's made up"
         yield Finding("GOV-08", path, 1, message, ", ".join(personal), "possible")
     outputs = [(cell.label, 0, cell.outputs) for cell in project.cells]
     outputs += [

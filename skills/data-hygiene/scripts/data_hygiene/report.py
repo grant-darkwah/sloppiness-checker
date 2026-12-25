@@ -181,6 +181,19 @@ def not_counted(result: Result) -> list[str]:
     return lines
 
 
+def missing_from_main(result: Result, name: Callable[[str], str] = one_line) -> str:
+    """Work that somebody who downloads the project wouldn't get, or nothing when it's all on the main branch."""
+    count, here, main = result.not_on_main or (0, "", "")
+    if not count:
+        return ""
+    here, main = (name(without_password(branch)) for branch in (here, main))
+    are = "isn't" if count == 1 else "aren't"
+    return (
+        f"{plural(count, 'commit')} on {here} {are} on the main branch, {main}, as far as this copy knows. Somebody who"
+        " downloads the project may not get this work"
+    )
+
+
 def dismissal_line(item: Dismissal, name: Callable[[str], str] = one_line) -> str:
     """One dismissed finding, with everything somebody needs to check the decision."""
     f = item.finding
@@ -216,6 +229,8 @@ def as_markdown(result: Result, *, show_all: bool = False) -> str:
         f"**{plural(len(result.findings), 'finding')}{checked_by}:** {result.summary}."
         f" {plural(result.files_read, 'file')} read.",
     ]
+    if missing := missing_from_main(result, safe_code):
+        out += ["", f"**Before you hand it in:** {missing}."]
     if hidden := not_counted(result):
         out += ["", "**Not in that count:**", "", *(f"- {line}" for line in hidden)]
     out += ["", "These are likely problems, not verdicts. Check each one before changing anything."]
@@ -278,6 +293,7 @@ def places_shown(items: list[Finding], risk: str, *, show_all: bool) -> list[Fin
 
 def as_terminal(result: Result, *, show_all: bool = False) -> str:
     out = [f"{title(result)}: {plural(len(result.findings), 'finding')} ({result.summary})"]
+    out += [f"  Before you hand it in: {missing}"] if (missing := missing_from_main(result)) else []
     out += [f"  Not counted: {line}" for line in not_counted(result)] + [""]
     if result.to_confirm:
         out += ["NEEDS A PERSON TO CONFIRM", f"  {TO_CONFIRM}"]
@@ -354,6 +370,7 @@ def json_content(result: Result) -> dict:
             "sql_not_parsed": names(left_out.unparsed),
             "history_not_searched": left_out.history,
         },
+        "not_on_main_branch": missing_from_main(result),
         "git_problems": result.git_problems,
         "ai_review_off_because": without_password(result.no_ai),
     }

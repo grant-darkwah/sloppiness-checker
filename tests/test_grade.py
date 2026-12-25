@@ -269,6 +269,23 @@ class Tracing(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_pictures_and_data_files_can_be_evidence(self):
+        brief = "## Deliverables\n\n- A diagram in `docs/architecture.png`\n- The results in `out/totals.csv`\n"
+        self.assertEqual(list(named_files(brief)), ["docs/architecture.png", "out/totals.csv"])
+        files = {**CODE, "docs/architecture.png": "not really a picture", "out/totals.csv": "shop,total\n", "out/empty.png": ""}
+        with tempfile.TemporaryDirectory() as elsewhere, project(files) as folder:
+            path = Path(elsewhere) / "trace.json"
+            for name, quote, status in (
+                ("docs/architecture.png", "", "met"), ("out/totals.csv", None, "met"), ("out/empty.png", "", "not_checked"),
+                ("docs/other.png", "", "not_checked"), ("README.md", "", "not_checked"), ("out/totals.csv", "a,b,c", "not_checked"),
+            ):  # fmt: skip
+                with self.subTest(name=name, quote=quote):
+                    entry = {"text": "x", "status": "met", "note": "Opened it", "evidence": [{"path": name, "quote": quote}]}
+                    path.write_text(json.dumps({"version": 1, "requirements": [entry]}), encoding="utf-8")
+                    items, rejected = load_trace(path, Project(folder))
+                    self.assertEqual((items[0].status, bool(rejected)), (status, status != "met"))
+                    self.assertEqual("didn't look inside" in " ".join(items[0].evidence), status == "met")
+
     def test_the_whole_path_works_and_changes_nothing(self):
         with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:
             before = {p.name: p.read_bytes() for p in folder.iterdir()}

@@ -73,7 +73,7 @@ def level_text(level: int, points: float) -> str:
 def trace_markdown(
     name: str, items: list[Requirement], rejected: list[str], not_found: list[str], left_out: LeftOut
 ) -> str:
-    words = {"met": "Met", "partly": "Partly met", "missing": "Missing", "not_checked": "Not checked"}
+    words = {"met": "Met", "partly": "Partly met", "missing": "Not met", "not_checked": "Not checked"}
     counts = ", ".join(f"{sum(i.status == s for i in items)} {words[s].lower()}" for s in STATUSES)
     out = [f"# Brief requirements: {prose(name)}", "", f"**{plural(len(items), 'requirement')}:** {counts}."]
     if not_found:

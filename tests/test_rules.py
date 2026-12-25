@@ -49,6 +49,12 @@ class FalseAlarms(unittest.TestCase):
     def test_an_empty_password_does_not_run_on_to_the_next_line(self):
         self.assert_fine("GOV-01", {".env.example": "POSTGRES_PASSWORD=\nPOSTGRES_PORT=5432\n"})
 
+    def test_personal_columns_named_after_a_person_are_found(self):
+        for header, found in (("customer_email,total", 1), ("patient_phone_number,x", 1), ("shop_address,total", 0), ("email_count,x", 0)):
+            for commits in ((), ("feat: add the export",)):
+                with self.subTest(header=header, git=bool(commits)), project({"out/export.csv": header + "\n1,2\n"}, commits) as folder:
+                    self.assertEqual(sum(f.rule_id == "GOV-08" for f in scan(folder).findings), found)
+
     def test_a_folder_set_earlier_is_safe_to_remove(self):
         script = "#!/bin/bash\nset -euo pipefail\nNS=check; R=$LAKE/check\nrm -rf $R\n"
         self.assert_fine("REL-12", {"run.sh": script})

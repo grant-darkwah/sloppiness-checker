@@ -14,7 +14,8 @@ from .registry import by_file, check
 
 MONEY = r"(?:price|amount|total|balance|cost|revenue|spend|salary|fee|charge|discount|tax|paid|payment)"
 PERSONAL = re.compile(
-    r"(?i)^(?:first_?name|last_?name|full_?name|surname|e?mail(?:_address)?|phone(?:_?number)?|mobile"
+    r"(?i)^(?:(?:customer|client|user|patient|employee|staff|member|contact|passenger|student|driver)_)?"
+    r"(?:first_?name|last_?name|full_?name|surname|e?mail(?:_address)?|phone(?:_?number)?|mobile"
     r"|date_of_birth|dob|birth_?date|national_id|ssn|passport\w*|street|address(?:_line\d?)?|home_address)$"
 )
 REPORTING = re.compile(r"(?i)report|mart|gold|dim_|fact_|analytics|dashboard")
@@ -360,8 +361,8 @@ def personal_data_in_reports(project: Project) -> Iterator[Finding]:
             if personal:
                 message = f"Loads personal data ({', '.join(personal)}): confirm it's masked before reporting"
                 yield Finding(
-                    "GOV-03", file.path, file.line_of(match.start()), message, short(match[0], 80), "possible"
-                )
+                    "GOV-03", file.path, file.line_of(match.start()), message, short(match[0], 80), "possible", "medium"
+                )  # the source has to be loaded somewhere, so this is less serious than a report that shows it
 
 
 @check("STR-02")

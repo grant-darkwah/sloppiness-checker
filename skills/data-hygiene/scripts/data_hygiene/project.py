@@ -181,6 +181,8 @@ class Project:
             self._read(path)
         for place in self.supplied:
             covered = [path for path in known if covering(path, [place])]
+            if place.rstrip("/") in {other.rstrip("/") for other in self.left_out.supplied}:
+                continue  # the same folder, named by a setting and by the usual list
             if covered or place not in SUPPLIED_FOLDERS:
                 self.left_out.supplied[place] = covered
 
@@ -200,10 +202,11 @@ class Project:
             self.git_problems.append("the history is damaged, or its download stopped halfway")
         return False
 
-    def branch_facts(self) -> list[str]:
-        """What somebody who downloads the main branch would miss, for the reviewer. Nothing here is a finding."""
+    @cached_property
+    def not_on_main(self) -> tuple[int, str, str] | None:
+        """How many commits the main branch lacks, then the open branch and the main one. None when nobody can say."""
         if not self.has_git or not self.has_commits:
-            return []
+            return None
         shape = "--format=%(refname)%09%(symref)%09%(HEAD)"
         listed = self.git("for-each-ref", shape, "refs/heads", "refs/remotes/origin")
         refs = [line.split("\t") for line in listed.splitlines()]
@@ -213,14 +216,11 @@ class Project:
         usual = [f"refs/{place}/{name}" for name in ("main", "master") for place in ("remotes/origin", "heads")]
         cloned = [points_to for name, points_to, _ in refs if name == "refs/remotes/origin/HEAD"]
         main = next((name for name in [*cloned, *usual] if name in names), "")
-        if not here or not main:
-            return ["The open branch or the main branch isn't known, so they weren't compared."]
-        ahead = self.git("rev-list", "--count", f"{main}..{here}", "--").strip() or "an unknown number of"
+        ahead = self.git("rev-list", "--count", f"{main}..{here}", "--").strip() if here and main else ""
+        if not ahead:
+            return None
         short = [name.removeprefix("refs/heads/").removeprefix("refs/remotes/") for name in (here, main)]
-        return [
-            f"Commits on the open branch, {short[0]}, that aren't on the main branch, {short[1]}: {ahead}.",
-            "This is what this copy knows. A merge made online shows only after the next download from there.",
-        ]
+        return int(ahead), short[0], short[1]
 
     @cached_property
     def no_git(self) -> str:

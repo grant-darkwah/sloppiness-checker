@@ -1,6 +1,5 @@
 """The questions a script can't answer: write them out, then check the answers that come back."""
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -16,8 +15,8 @@ from .wording import json_text, one_line, without_password
 STATUSES = ("problem", "fine", "not_applicable", "not_checked")
 VERDICTS = ("real", "false_alarm")
 PARTS = (
-    "version", "project", "how_to_answer", "left_out", "branches", "answers", "scan_findings", "extra_findings",
-    "levels",
+    "version", "project", "how_to_answer", "left_out", "not_on_main_branch", "answers", "scan_findings",
+    "extra_findings", "levels",
 )  # fmt: skip
 WHOLE_PROJECT = "(whole project)"
 HOW_TO = [
@@ -31,6 +30,7 @@ HOW_TO = [
     "scan_findings: open the code behind each one, then set verdict to real or false_alarm, with a reason.",
     "A critical finding that you call a false alarm stays in the report until a person confirms it.",
     "extra_findings: a problem you noticed that the scanner missed, under any rule id. Same fields, plus 'rule'.",
+    "message: say what's wrong and why it matters, then 'Fix:' and what to change in this project.",
     "left_out: files the scanner didn't check in full. Read them if you can, and say in a note what you couldn't.",
     "Never copy a password, key or anyone's personal data into this file.",
 ]
@@ -62,16 +62,14 @@ def questions(packs: set[str] | None = None) -> dict[str, str]:
     return {r.id: r.ask for r in rules().values() if r.ask and (packs is None or not r.pack or r.pack in packs)}
 
 
-def blank_review(
-    result: Result, left_out: list[str], branches: Sequence[str] = (), *, lab_marks: bool = False
-) -> str:
+def blank_review(result: Result, left_out: list[str], not_on_main: str, *, lab_marks: bool = False) -> str:
     """The file a reviewer fills in."""
     content = {
         "version": 1,
         "project": one_line(without_password(result.root.name)),
         "how_to_answer": HOW_TO + (HOW_TO_GIVE_LEVELS if lab_marks else []),
         "left_out": left_out,
-        "branches": [one_line(without_password(line)) for line in branches],
+        "not_on_main_branch": not_on_main,
         "answers": {
             rule: {
                 "question": ask, "usual_risk": rules()[rule].risk, "status": "not_checked", "note": "", "findings": [],
