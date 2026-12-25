@@ -45,6 +45,11 @@ def prose(text: str) -> str:
     return re.sub(r"^(\d*)(?=[#>+*=~|.)-])", r"\1\\", "`".join(parts))
 
 
+def ended(text: str) -> str:
+    """The text with a full stop, unless it already ends a sentence."""
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
 def without_password(name: str) -> str:
     """A file name, unless somebody wrote a password in it."""
     name = LOGIN_IN_NAME.sub(f":{HIDDEN}@", name)

@@ -6,7 +6,7 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 
 - **The scanner:** nothing. It runs on this computer and has no network access of its own.
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
-- **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. If you aren't allowed to share the code, use the scanner alone, and put `ai_review = false` in the project's `.data-hygiene.toml`.
+- **Any check in Claude Code, quick or full:** Claude reads your project's files, so their contents go to Anthropic. It's told not to search the web while it checks a project. If you aren't allowed to share the code, use the scanner alone, and put `ai_review = false` in the project's `.data-hygiene.toml`.
 
 `docs/security.md` has the details, and how the checker treats a project you don't trust.
 
@@ -95,20 +95,20 @@ A GitHub workflow can use it in the same way. It first has to download this priv
 First install the skill, from this folder. Use a released version, as listed in `CHANGELOG.md`:
 
 ```bash
-tools/install.sh v0.7.0
+tools/install.sh v1.0.0
 ```
 
 It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
-Then open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
+Then open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for a short answer in about five minutes: the scan, and a look at your main numbers and claims.
 
 The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
 
-Results are saved in `~/data-hygiene-reviews/`.
+A full review takes about 10 to 20 minutes. Results are saved in `~/data-hygiene-reviews/`. `docs/ai-review-tests.md` says how the review was tested, how much two reviews of one project can differ, and when Claude does just as well without the tool.
 
 **Lab marks are optional and experimental.** Ask "how many marks would I lose?" and the report adds an estimate. When the real review comes back, ask Claude to compare the two.
 
-`trace` checks your project against the lab brief.
+To check your project against the lab brief, ask "did I do everything the brief asks for?" and give the brief as a `.md`, `.txt` or `.docx` file.
 
 ## What a report tells you it left out
 

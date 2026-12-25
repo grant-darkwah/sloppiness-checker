@@ -10,12 +10,19 @@ from examples import FAKE_VALUE
 from helpers import project, run, write
 
 from data_hygiene.checks import covered_rules
-from data_hygiene.grading import WEIGHTS, grade, points, totals
+from data_hygiene.grading import WEIGHTS, grade, most_points, points, totals
 from data_hygiene.model import CATEGORIES, Finding, rules
 from data_hygiene.project import Project
 from data_hygiene.review import combine, load_review, questions
 from data_hygiene.scanner import Result, scan
-from data_hygiene.tracing import files_not_found, load_trace, named_files, read_brief, requirements_in
+from data_hygiene.tracing import (
+    files_not_found,
+    load_trace,
+    named_files,
+    read_brief,
+    requirements_in,
+    there_but_not_text,
+)
 from data_hygiene.training import compare, read_review
 
 CODE = {"load.sql": "-- Loads the shop\nCOPY orders (id) FROM '/data/orders.csv' CSV;\n", "README.md": "# Shop\n\nTotal sales: 10\n"}
@@ -168,6 +175,12 @@ class Grades(unittest.TestCase):
                     review = load_review(path, Project(folder))
                     self.assertEqual((len(review.levels), len(review.rejected)), (kept, 1 - kept))
 
+    def test_the_report_says_the_most_that_can_be_lost(self):
+        worst = sum(points(name, 3) for name in WEIGHTS)
+        self.assertAlmostEqual(most_points(), worst)
+        with project(CODE) as folder:
+            self.assertIn(f"any project can lose here is {worst:.2f}.", run("report", folder, "--lab-marks")[1])
+
     def test_a_grade_without_a_review_says_so(self):
         with project(CODE) as folder:
             text = run("report", folder, "--lab-marks")[1]
@@ -263,6 +276,39 @@ class Tracing(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_pictures_and_data_files_can_be_evidence(self):
+        brief = "## Deliverables\n\n- A diagram in `docs/architecture.png`\n- The results in `out/totals.csv`\n"
+        self.assertEqual(list(named_files(brief)), ["docs/architecture.png", "out/totals.csv"])
+        files = {**CODE, "docs/architecture.png": "not really a picture", "out/totals.csv": "shop,total\n", "out/empty.png": ""}
+        with tempfile.TemporaryDirectory() as elsewhere, project(files) as folder:
+            path = Path(elsewhere) / "trace.json"
+            for name, quote, status in (
+                ("docs/architecture.png", "", "met"), ("out/totals.csv", None, "met"), ("out/empty.png", "", "not_checked"),
+                ("docs/other.png", "", "not_checked"), ("README.md", "", "not_checked"), ("out/totals.csv", "a,b,c", "not_checked"),
+            ):  # fmt: skip
+                with self.subTest(name=name, quote=quote):
+                    entry = {"text": "x", "status": "met", "note": "Opened it", "evidence": [{"path": name, "quote": quote}]}
+                    path.write_text(json.dumps({"version": 1, "requirements": [entry]}), encoding="utf-8")
+                    items, rejected = load_trace(path, Project(folder))
+                    self.assertEqual((items[0].status, bool(rejected)), (status, status != "met"))
+                    self.assertEqual("didn't look inside" in " ".join(items[0].evidence), status == "met")
+
+    def test_a_picture_shown_in_a_brief_is_not_work_to_hand_in(self):
+        brief = (
+            "## Deliverables\n\n- A dashboard like ![Example of the layout](images/example.png) in `sales.xlsx`\n"
+            '- A diagram such as <img src="images/other.png" width="80"> in `docs/model.png`\n'
+        )
+        self.assertEqual(list(named_files(brief)), ["sales.xlsx", "docs/model.png"])
+
+    def test_a_folder_that_leads_out_of_the_project_is_no_evidence(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({**CODE, "docs/arch.png": "a picture"}, ("feat: add it",)) as folder:
+            write(elsewhere, {"docs/arch.png": "somebody else's picture"})
+            self.assertTrue(there_but_not_text(Project(folder), "docs/arch.png"))
+            (folder / "docs/arch.png").unlink()
+            (folder / "docs").rmdir()
+            (folder / "docs").symlink_to(Path(elsewhere) / "docs")
+            self.assertFalse(there_but_not_text(Project(folder), "docs/arch.png"))
+
     def test_the_whole_path_works_and_changes_nothing(self):
         with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:
             before = {p.name: p.read_bytes() for p in folder.iterdir()}

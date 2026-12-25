@@ -12,6 +12,11 @@ from examples import FAKE_VALUE
 from helpers import commit, git, project, run, write
 
 from data_hygiene.checks.registry import CHECKS
+from data_hygiene.main_branch import compare
+from data_hygiene.project import Project
+from data_hygiene.report import main_branch_in_words
+from data_hygiene.scanner import Result
+from data_hygiene.sqltext import Statement
 from data_hygiene.wording import prose
 
 HISTORY = ("feat: add the files",)
@@ -54,6 +59,177 @@ class LeftOut(Visible):
     def test_excluded_files_are_listed(self):
         with project({"a.py": "total = 1\n", "archive/old.sql": "SELECT 1;\n", SETTINGS: 'exclude = ["archive/"]\n'}) as folder:
             self.assert_in_every_scan(folder, "archive/old.sql", "exclude")
+
+    def main_branch(self, folder):
+        """What every report says about the main branch."""
+        shown = json.loads(run("checklist", folder)[1])["not_on_main_branch"]
+        self.assertEqual(scan_json(folder)["not_on_main_branch"], shown)
+        for name in ("markdown", "terminal"):
+            report = run("scan", folder, "--format", name)[1]
+            self.assertEqual("Before you hand it in" in report, "aren't on" in shown or "isn't on" in shown)
+            self.assertEqual("Whether this work is on the main branch: " in report, "Couldn't tell" in shown)
+        return shown
+
+    def quickly(self, folder):
+        return main_branch_in_words(Result(folder, main_branch=compare(Project(folder))))
+
+    def add(self, folder, name, message="docs: add a file"):
+        write(folder, {name: f"{name}\n"})
+        commit(folder, message)
+
+    def test_work_that_is_not_on_the_main_branch_is_mentioned(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            self.assertIn("no git history", self.main_branch(folder))
+            git(folder, "init", "-q", "-b", "main")
+            self.assertIn("has no commits", self.main_branch(folder))
+            commit(folder)
+            self.assertEqual(self.main_branch(folder), "")
+            git(folder, "checkout", "-q", "-b", "report")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on report isn't on main, the main branch,", self.main_branch(folder))
+            self.add(folder, "two.md")
+            self.assertIn("2 commits on report aren't on main, the main branch,", self.main_branch(folder))
+            git(folder, "update-ref", "refs/remotes/origin/final", "HEAD~1")
+            git(folder, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/final")
+            self.assertIn("1 commit on report isn't on origin/final, the main branch,", self.main_branch(folder))
+            git(folder, "checkout", "-q", "--detach")
+            self.assertIn("1 commit here isn't on origin/final, the main branch,", self.main_branch(folder))
+
+    def test_work_that_reached_the_main_branch_in_another_way_is_not_called_missing(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "main")
+            commit(folder)
+            git(folder, "checkout", "-q", "-b", "report")
+            self.add(folder, "one.md")
+            self.add(folder, "two.md")
+            git(folder, "checkout", "-q", "main")
+            git(folder, "merge", "-q", "--squash", "report")
+            commit(folder, "docs: add the report")
+            self.add(folder, "later.md")
+            git(folder, "checkout", "-q", "report")
+            self.assertEqual(self.quickly(folder), "")
+            self.add(folder, "three.md")
+            self.assertIn("3 commits on report aren't on main", self.quickly(folder))
+
+    def test_a_copy_that_cannot_say_what_is_on_the_main_branch_says_so(self):
+        with project({"a.py": "total = 1\n"}) as folder, tempfile.TemporaryDirectory() as elsewhere:
+            git(folder, "init", "-q", "-b", "trunk")
+            commit(folder)
+            self.assertEqual(self.quickly(folder), "")  # the only branch there is
+            git(folder, "checkout", "-q", "-b", "report")
+            self.add(folder, "one.md")
+            self.assertIn("which branch is the main one", self.quickly(folder))
+            git(folder, "branch", "-q", "-m", "trunk", "main")
+            git(folder, "checkout", "-q", "main")
+            git(folder, "merge", "-q", "report")
+            self.add(folder, "later.md")
+            git(folder, "checkout", "-q", "report")
+            copy = Path(elsewhere) / "copy"
+            git(elsewhere, "clone", "-q", "--depth", "1", "--no-single-branch", folder.as_uri(), str(copy))
+            git(copy, "remote", "set-head", "origin", "main")
+            self.assertIn("only the newest commits", self.quickly(copy))
+
+    def test_a_failed_comparison_is_not_taken_for_no_difference(self):
+        for lost in ("main^{tree}", "main^{commit}", "HEAD^{tree}"):
+            with self.subTest(lost=lost), project({"a.py": "total = 1\n"}) as folder:
+                git(folder, "init", "-q", "-b", "main")
+                commit(folder)
+                git(folder, "checkout", "-q", "-b", "report")
+                self.add(folder, "one.md")
+                found = Project(folder).git("rev-parse", lost).strip()
+                (folder / ".git/objects" / found[:2] / found[2:]).unlink()
+                self.assertIn("git couldn't compare the two", self.quickly(folder))
+                for failed, problems in ((False, []), (True, ["the history is damaged"])):  # what the scan itself noted
+                    checked = Project(folder)
+                    checked.git_failed, checked.git_problems[:] = failed, problems
+                    compare(checked)
+                    self.assertEqual((checked.git_failed, checked.git_problems), (failed, problems))
+
+    def test_the_main_branch_is_looked_for_on_every_remote_first(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "report")
+            commit(folder)
+            git(folder, "update-ref", "refs/remotes/github/main", "HEAD")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on report isn't on github/main,", self.quickly(folder))
+            git(folder, "branch", "main")
+            git(folder, "update-ref", "refs/remotes/origin/master", "HEAD~1")
+            self.assertIn("1 commit on report isn't on origin/master,", self.quickly(folder))
+
+    def test_a_change_taken_back_after_merges_both_ways_is_noticed(self):
+        for first, second in ((1, 2), (2, 1)):  # git sorts what the branches share by date
+            with self.subTest(first=first), project({"rate.py": "rate = 1\n"}) as folder:
+                git(folder, "init", "-q", "-b", "main")
+                commit(folder)
+                git(folder, "checkout", "-q", "-b", "report")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"203{first}-01-01T00:00:00Z"}):
+                    write(folder, {"rate.py": "rate = 2\n"})
+                    commit(folder)
+                    git(folder, "tag", "changed")
+                git(folder, "checkout", "-q", "main")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"203{second}-01-01T00:00:00Z"}):
+                    self.add(folder, "other.md")
+                    git(folder, "tag", "other")
+                git(folder, "merge", "-q", "--no-edit", "changed")
+                git(folder, "checkout", "-q", "report")
+                git(folder, "merge", "-q", "--no-edit", "other")
+                self.assertEqual(self.quickly(folder), "")
+                write(folder, {"rate.py": "rate = 1\n"})
+                commit(folder)
+                self.assertIn("aren't on main", self.quickly(folder))
+
+    def test_a_branch_name_cannot_change_the_report(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "main")
+            commit(folder)
+            git(folder, "checkout", "-q", "-b", "a`|<b>")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on `a'/<b>` isn't on `main`,", run("scan", folder, "--format", "markdown")[1])
+
+    def test_branches_with_nothing_in_common_do_not_fail_a_check(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "main")
+            commit(folder)
+            git(folder, "checkout", "-q", "--orphan", "report")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on report isn't on main", self.main_branch(folder))
+            self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0)
+
+    def test_an_odd_branch_name_neither_fails_a_check_nor_shows_a_password(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "main")
+            commit(folder)
+            for number, name in enumerate((b"caf\xe9", "a\u2028b".encode(), f"fix/password={FAKE_VALUE}".encode())):
+                with self.subTest(name=name):
+                    git(folder, "checkout", "-q", "-b", os.fsdecode(name), "main")
+                    self.add(folder, f"{number}.md")
+                    self.assertIn("isn't on main", self.quickly(folder))
+                    code, shown, _ = run("scan", folder, "--format", "markdown", "--fail-on", "critical")
+                    self.assertEqual(code, 0)
+                    self.assertNotIn(FAKE_VALUE, shown)
+
+    def test_text_for_people_is_not_called_unreadable_sql(self):
+        page = 'title("Select a film to see its rating and genre.")\nhint("Select a store, a month or a product "\n     "to compare them.")\n'
+        with project({"page.py": page}) as folder:
+            self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], [])
+        for broken in ("SELECT id name total FROM orders WHERE", "SELECT count(* AS total", "SELECT id, total WHERE total 5", "SELECT shop, total GROUP shop"):
+            with self.subTest(sql=broken), project({"page.py": f'run("""{broken}""")\n'}) as folder:
+                self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], ["page.py:1"])
+        with project({"page.sql": "SELECT a film to see its rating;\n"}) as folder:
+            self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], ["page.sql:1"])
+        for text, wanted in {
+            "Select a film to see its rating": True, "Create or choose a project": True, "Copy the link below": True,
+            "UPDATE orders SET total 1": False, "CREATE OR REPLACE VIEW sales AS total": False, "DROP TABLE a b c": False,
+        }.items():  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(Statement("page.py", 1, text, embedded=True).is_a_sentence, wanted)
+
+    def test_a_supplied_folder_is_listed_once(self):
+        with project({"a.py": "total = 1\n", "starter/old.sql": "SELECT 1;\n"}) as folder:
+            for given in ("starter", "starter/"):
+                with self.subTest(given=given):
+                    supplied = scan_json(folder, "--supplied", given)["left_out"]["supplied"]
+                    self.assertEqual(list(supplied.values()), [["starter/old.sql"]])
 
     def test_an_exclude_that_matches_nothing_is_mentioned(self):
         with project({"a.py": "total = 1\n", SETTINGS: 'exclude = ["*.sql"]\n'}) as folder:
@@ -445,6 +621,13 @@ class Dismissed(Visible):
         for text in ("REL-14", "a.py:3", "The client sets a limit"):
             with self.subTest(text=text):
                 self.assertIn(text, shown)
+
+    def test_a_message_that_ends_a_sentence_gets_no_second_full_stop(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            for message in ("The total is typed in. Fix: work it out.", "The total is typed in"):
+                entry = {"rule": "COR-00", "path": "a.py", "line": 1, "quote": "total = 1", "message": message}
+                with self.subTest(message=message):
+                    self.assertIn(f"{message.rstrip('.')}. `total = 1`", self.report(folder, extra_findings=[entry]))
 
     def test_a_false_alarm_about_nothing_is_reported(self):
         with project({"a.py": SLOW_CALL}) as folder:

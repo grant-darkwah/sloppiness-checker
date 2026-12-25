@@ -235,16 +235,16 @@ def personal_data_in_samples(project: Project) -> Iterator[Finding]:
             and not is_made_up
             and not project.is_supplied(path)
         ):
-            full = project.root / path
-            if full.is_symlink():
+            if not project.is_inside(path):
                 continue
-            with full.open(encoding="utf-8", errors="replace") as handle:
+            with (project.root / path).open(encoding="utf-8", errors="replace") as handle:
                 header = next(csv.reader(io.StringIO(handle.readline(20_000))), [])
             personal = [name.strip() for name in header if PERSONAL.match(name.strip())]
             if personal:
                 folders.setdefault(path.rpartition("/")[0], (path, personal))
     for path, personal in folders.values():
-        message = f"Committed data has personal columns ({', '.join(personal)}), and nothing says it's made up"
+        kind = "Committed data" if project.has_git else "A data file"
+        message = f"{kind} has personal columns ({', '.join(personal)}), and nothing says it's made up"
         yield Finding("GOV-08", path, 1, message, ", ".join(personal), "possible")
     outputs = [(cell.label, 0, cell.outputs) for cell in project.cells]
     outputs += [

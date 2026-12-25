@@ -102,7 +102,8 @@ Measured on 22 December 2026. Four AI reviewers each read one project, in the ve
 - **Scanner false alarms, judged by those reviewers:** 47 of 161 (29%) at first, 24 of 137 (18%) after fixing the general causes. Half of those left are marked "possible".
 - **Quotes:** every finding in the four reviews matched the file it named.
 - **Pattern to expect:** weaker projects came out slightly too kind, and strong ones 2 to 3 points too harsh.
-- **Not tested on real work:** `trace`, because there was no lab brief to try it on.
+- **Not tested on real work:** `trace`. It has been tried on a practice project with a made-up brief, and got all 13 requirements right.
+- **Three reviews of `data_modelling` while preparing 1.0.0** gave 12.00, 11.64 and 13.45, against the real 14.91. `docs/ai-review-tests.md` has the details.
 
 The grading method was chosen after seeing results on these four projects, and the false alarms were fixed on them too. Expect a new project to do somewhat worse.
 

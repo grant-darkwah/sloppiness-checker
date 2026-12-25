@@ -55,7 +55,14 @@ class Statement:
     @property
     def failed(self) -> bool:
         """Whether a check wanted the parsed statement and couldn't have it."""
-        return "tree" in self.__dict__ and self.tree is None
+        return "tree" in self.__dict__ and self.tree is None and not self.is_a_sentence
+
+    @property
+    def is_a_sentence(self) -> bool:
+        """Text for people in Python code, such as "Select a film to see its rating"."""
+        may_be = self.embedded and self.is_kind(r"SELECT|WITH|COPY|CREATE\s+OR(?!\s+REPLACE)")
+        sql = r"(?i)\b(?:from|where|join|group|order|having|limit|union|values)\b|[*=();{}<>]"
+        return may_be and not re.search(sql, self.text)
 
     def line_of(self, node) -> int:
         """Find a node's line from the first name inside it."""

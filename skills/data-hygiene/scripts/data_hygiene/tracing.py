@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .inputs import MISSHAPEN, InputError, part, read_json, read_text, unknown_parts
 from .project import Project
-from .quotes import quote_problem, said
+from .quotes import quote_problem, said, source_of
 from .redact import HIDDEN, names_a_secret, redact
 from .secret_lines import TABLE_RULE, redact_brief
 from .wording import json_text, one_line
@@ -41,9 +41,11 @@ BACKGROUND_SECTION = re.compile(
 TITLE = re.compile(r"[A-Z][\w'&-]*(?: [\w'&-]+){0,4}")
 RUBRIC_HEADER = re.compile(r"(?i)criteri(?:on|a)\s*[\t|]")
 NAMED_FILE = re.compile(
-    r"(?<![\w/.])(?:[\w-]+/)*[\w-]+\.(?:md|sql|py|sh|ya?ml|csv|ipynb|pdf|docx|pptx|txt|html|pbix|json|tf)\b"
+    r"(?<![\w/.])(?:[\w-]+/)*[\w-]+\.(?:md|sql|py|sh|ya?ml|csv|ipynb|pdf|docx|pptx|xlsx|txt|html|pbix|pbip|json|toml|tf|png|jpe?g|svg|gif"
+    r"|drawio|dbml|parquet)\b"
     r"|(?<![\w/.])[a-z][\w-]{2,}/(?=[\s).,;:]|$)"
 )
+SHOWN_PICTURE = re.compile(r"(?i)!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>")  # part of the brief itself, not work to hand in
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ x]\])\s+")
 COMMON = {
     "about", "after", "also", "and", "any", "are", "been", "before", "each", "every", "file",
@@ -151,7 +153,7 @@ def named_files(brief: str) -> dict[str, int]:
     for number, kind, text in sections(brief):
         if kind == "background":
             continue
-        for match in NAMED_FILE.finditer(text):
+        for match in NAMED_FILE.finditer(SHOWN_PICTURE.sub(" ", text)):
             found.setdefault(match[0].strip("`"), number)
     return found
 
@@ -197,7 +199,10 @@ def blank_trace(brief: str, project: Project) -> str:
         "how_to_answer": [
             "Read the brief yourself first. Add any requirement missing here, and delete lines that ask for nothing.",
             "status: met, partly, missing or not_checked. Every status except not_checked needs a note.",
+            "status: missing also covers work that's there but breaks the requirement, such as a password in a file.",
             "evidence: for met and partly, a list of {path, line, quote}. The tool checks each quote is in the file.",
+            "A picture, a .csv or another file that isn't text: open it yourself, and leave line and quote empty.",
+            "Say in the note what it shows, because the tool only checks that it's there.",
             "places_to_look only shares words with the requirement. It proves nothing.",
         ],
         "named_files": [
@@ -228,6 +233,14 @@ def files_not_found(path: Path, project: Project) -> list[str]:
     return [redact(name) for name in names if name and not places_for(name, project)]
 
 
+def there_but_not_text(project: Project, path: str) -> bool:
+    """Whether this is a file with something in it that no quote can be checked against, such as a picture."""
+    if path not in project.paths or source_of(project, path) or not project.is_inside(path):
+        return False
+    file = project.root / path
+    return file.is_file() and file.stat().st_size > 0
+
+
 def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[str]]:
     """Read a filled-in trace. A claim whose evidence doesn't hold up goes back to 'not checked'."""
     content = read_json(path, MADE_BY, version=1)
@@ -250,8 +263,10 @@ def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[st
                 continue
             place, line = str(proof.get("path", "")), proof.get("line")
             line = line if isinstance(line, int) else 0
-            problem = quote_problem(project, place, line, str(proof.get("quote", "")))
-            if problem:
+            quote = str(proof.get("quote") or "")
+            if not quote.strip() and there_but_not_text(project, place):
+                item.evidence.append(f"{place} (it's there, but the tool didn't look inside)")
+            elif problem := quote_problem(project, place, line, quote):
                 rejected.append(f"requirement {number}: {problem}")
             else:
                 item.evidence.append(f"{place}:{line}")

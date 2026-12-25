@@ -181,6 +181,8 @@ class Project:
             self._read(path)
         for place in self.supplied:
             covered = [path for path in known if covering(path, [place])]
+            if place.rstrip("/") in {other.rstrip("/") for other in self.left_out.supplied}:
+                continue  # the same folder, named by a setting and by the usual list
             if covered or place not in SUPPLIED_FOLDERS:
                 self.left_out.supplied[place] = covered
 
@@ -315,6 +317,11 @@ class Project:
                 usual.append(path)
         return usual
 
+    def is_inside(self, path: str) -> bool:
+        """Whether this is the project's own file. A link, or a folder that's a link, could lead somewhere else."""
+        full = self.root / path
+        return not full.is_symlink() and full.resolve().is_relative_to(self.root)
+
     def _not_a_file(self, full: Path) -> str:
         """Why this can't be opened as a file, or nothing when it can."""
         try:
@@ -354,7 +361,7 @@ class Project:
             self.left_out.not_opened.append(path)
             return
         # A link could lead outside the project, so it is listed but never followed.
-        if full.is_symlink() or not full.resolve().is_relative_to(self.root):
+        if not self.is_inside(path):
             self.left_out.unread[path] = A_LINK
             return
         try:

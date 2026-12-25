@@ -9,6 +9,7 @@ from pathlib import Path
 from .checks import covered_rules, run_checks
 from .checks.governance import secrets_in_files
 from .inputs import InputError, part, read_json
+from .main_branch import MainBranch, compare
 from .model import RISKS, Finding, rules, seal_of
 from .project import SUPPLIED_FOLDERS, LeftOut, Project, SourceFile
 from .redact import HIDDEN, NO_VALUES, SecretValues, redact, redact_reason
@@ -53,6 +54,7 @@ class Result:
     reviewed: bool = False
     no_ai: str = ""  # why the AI review is off, if a settings file turns it off
     git_failed: bool = False
+    main_branch: MainBranch = field(default_factory=MainBranch)
     rejected: list[str] = field(default_factory=list)  # review answers that didn't hold up
     repeated: list[Finding] = field(default_factory=list)  # from the review, on a line where the scanner has that rule
 
@@ -125,6 +127,7 @@ def scan(
     if chosen is not None:
         result.not_checked = {rule: why for rule, why in result.not_checked.items() if rule in chosen}
         result.not_chosen = len(set(rules()) - chosen)
+    result.main_branch = compare(project)
     result.git_problems = sorted(set(project.git_problems))
     result.git_failed = project.git_failed
     return result
