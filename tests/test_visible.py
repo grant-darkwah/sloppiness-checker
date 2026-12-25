@@ -129,6 +129,63 @@ class LeftOut(Visible):
             git(copy, "remote", "set-head", "origin", "main")
             self.assertIn("only the newest commits", self.quickly(copy))
 
+    def test_a_failed_comparison_is_not_taken_for_no_difference(self):
+        for lost in ("main^{tree}", "main^{commit}", "HEAD^{tree}"):
+            with self.subTest(lost=lost), project({"a.py": "total = 1\n"}) as folder:
+                git(folder, "init", "-q", "-b", "main")
+                commit(folder)
+                git(folder, "checkout", "-q", "-b", "report")
+                self.add(folder, "one.md")
+                found = Project(folder).git("rev-parse", lost).strip()
+                (folder / ".git/objects" / found[:2] / found[2:]).unlink()
+                self.assertIn("git couldn't compare the two", self.quickly(folder))
+                for failed, problems in ((False, []), (True, ["the history is damaged"])):  # what the scan itself noted
+                    checked = Project(folder)
+                    checked.git_failed, checked.git_problems[:] = failed, problems
+                    compare(checked)
+                    self.assertEqual((checked.git_failed, checked.git_problems), (failed, problems))
+
+    def test_the_main_branch_is_looked_for_on_every_remote_first(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "report")
+            commit(folder)
+            git(folder, "update-ref", "refs/remotes/github/main", "HEAD")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on report isn't on github/main,", self.quickly(folder))
+            git(folder, "branch", "main")
+            git(folder, "update-ref", "refs/remotes/origin/master", "HEAD~1")
+            self.assertIn("1 commit on report isn't on origin/master,", self.quickly(folder))
+
+    def test_a_change_taken_back_after_merges_both_ways_is_noticed(self):
+        for first, second in ((1, 2), (2, 1)):  # git sorts what the branches share by date
+            with self.subTest(first=first), project({"rate.py": "rate = 1\n"}) as folder:
+                git(folder, "init", "-q", "-b", "main")
+                commit(folder)
+                git(folder, "checkout", "-q", "-b", "report")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"203{first}-01-01T00:00:00Z"}):
+                    write(folder, {"rate.py": "rate = 2\n"})
+                    commit(folder)
+                    git(folder, "tag", "changed")
+                git(folder, "checkout", "-q", "main")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"203{second}-01-01T00:00:00Z"}):
+                    self.add(folder, "other.md")
+                    git(folder, "tag", "other")
+                git(folder, "merge", "-q", "--no-edit", "changed")
+                git(folder, "checkout", "-q", "report")
+                git(folder, "merge", "-q", "--no-edit", "other")
+                self.assertEqual(self.quickly(folder), "")
+                write(folder, {"rate.py": "rate = 1\n"})
+                commit(folder)
+                self.assertIn("aren't on main", self.quickly(folder))
+
+    def test_a_branch_name_cannot_change_the_report(self):
+        with project({"a.py": "total = 1\n"}) as folder:
+            git(folder, "init", "-q", "-b", "main")
+            commit(folder)
+            git(folder, "checkout", "-q", "-b", "a`|<b>")
+            self.add(folder, "one.md")
+            self.assertIn("1 commit on `a'/<b>` isn't on `main`,", run("scan", folder, "--format", "markdown")[1])
+
     def test_branches_with_nothing_in_common_do_not_fail_a_check(self):
         with project({"a.py": "total = 1\n"}) as folder:
             git(folder, "init", "-q", "-b", "main")

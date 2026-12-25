@@ -65,6 +65,17 @@ class FalseAlarms(unittest.TestCase):
             (folder / "out").symlink_to(Path(elsewhere) / "out")
             self.assertNotIn("GOV-08", {finding.rule_id for finding in scan(folder).findings})
 
+    def test_a_large_file_outside_the_project_is_not_measured(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({"out/big.csv": "shop\n"}, ("feat: add it",)) as folder:
+            write(elsewhere, {"out/big.csv": "shop\n" * 2_200_000})
+            (folder / "out/big.csv").unlink()
+            (folder / "out").rmdir()
+            (folder / "out").symlink_to(Path(elsewhere) / "out")
+            self.assertEqual([finding.message for finding in scan(folder).findings if "MB file" in finding.message], [])
+            (folder / "out").unlink()
+            write(folder, {"out/big.csv": "shop\n" * 2_200_000})
+            self.assertEqual(len([finding for finding in scan(folder).findings if "MB file" in finding.message]), 1)
+
     def test_loading_personal_data_is_less_serious_than_reporting_it(self):
         for table, risk in (("sales.customers", "medium"), ("gold.dim_customer", "high")):
             sql = f"COPY {table} (customer_id, email, phone) FROM '/data/customers.csv' CSV HEADER;\n"

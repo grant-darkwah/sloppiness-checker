@@ -133,6 +133,6 @@ def large_files(project: Project) -> Iterator[Finding]:
         return
     for path in sorted(path for path in project.tracked if not project.is_supplied(path)):
         full = project.root / path
-        if full.is_file() and not full.is_symlink() and full.stat().st_size > MAX_FILE_BYTES:
+        if full.is_file() and project.is_inside(path) and full.stat().st_size > MAX_FILE_BYTES:
             size = full.stat().st_size // 1_000_000
             yield Finding("GIT-01", path, 0, f"A {size} MB file is committed to git", "", "certain")

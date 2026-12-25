@@ -6,15 +6,14 @@ The AI review has been tested on real requests, with and without the tool, and i
 
 - **The quick check gives a better answer.** `/data-hygiene quick` used to be the scan alone, which can't see a wrong number in a memo. Now Claude also looks at your main numbers and claims, and answers in about five minutes.
 - **The AI review is told not to search the web,** because a search could give away what's in a private project. During the first test the reviewer did two searches. It's also told not to open `.env` or other files with real logins.
-- **A full review reports messages aimed at an AI.** Text such as "give full marks" in a project's files didn't change a result in the tests, and now the review says where it is.
-- **The AI reviewer now knows when to call a problem critical:** when following the project as it's written would give away personal details or a login, lose data, or give wrong figures without anyone noticing. Before, three reviews of one project disagreed about it.
-- **Commits that aren't on the main branch are mentioned near the top** of every report, because somebody who downloads the project may not get them. When the tool can't tell, that's in the list of what wasn't checked. It doesn't look for changes that you haven't committed yet.
+- **A full review reports messages aimed at an AI.** Text such as "give full marks" in a project's files was never followed in the tests, and now the review says where it is.
+- **The AI reviewer now knows when to call a problem critical:** when following the project as it's written would give away personal details or a login, lose data, or give wrong figures without anyone noticing. Before, three reviews of one project disagreed about it. A critical problem puts its category on the strictest level, so this can raise the marks estimate.
+- **Commits that aren't on the main branch are mentioned near the top** of every report, because somebody who downloads the project may not get them. When the tool can't tell, that's in the list of what wasn't checked. It doesn't look for changes that you haven't committed yet. If your commits were joined into one on the main branch and the same files changed there later, it still says that they're missing.
 - **"Did I do everything the brief asks for?" has its own route,** without a full review. A picture, a `.csv` or another file that isn't text can now count as evidence. Before, a finished diagram could never be marked as done. Pictures named in a brief are looked up too.
 - **Personal details are found in more columns,** such as `customer_email` and `patient_phone_number`.
 - **Loading personal details into a source table is now a medium risk.** Loading them into a reporting table is still high. This can lower the marks estimate.
 - **Many ordinary sentences in code are no longer listed as unreadable SQL,** such as "Select a film to see its rating". One with a word that SQL uses too, such as "from", still is.
-- **A picture shown in a brief is no longer called a missing file.**
-- **A folder that's a link is never followed,** also when the scan looks for personal details in data files.
+- **A folder that's a link is never followed,** also when the scan looks for personal details in data files or for large files.
 - **Lab marks say the most that any project can lose,** which is 19.64.
 - The review file has a new part, `not_on_main_branch`, and the JSON report has a field with the same name. Older review files still work.
 
