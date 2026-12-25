@@ -203,26 +203,6 @@ class Project:
         return False
 
     @cached_property
-    def not_on_main(self) -> tuple[int, str, str] | None:
-        """How many commits the main branch lacks, then the open branch and the main one. None when nobody can say."""
-        if not self.has_git or not self.has_commits:
-            return None
-        shape = "--format=%(refname)%09%(symref)%09%(HEAD)"
-        listed = self.git("for-each-ref", shape, "refs/heads", "refs/remotes/origin")
-        refs = [line.split("\t") for line in listed.splitlines()]
-        here = next((name for name, _, mark in refs if mark == "*"), "")
-        names = [name for name, points_to, _ in refs if not points_to]
-        # The branch that people get when they clone it, or the usual names when this copy doesn't say.
-        usual = [f"refs/{place}/{name}" for name in ("main", "master") for place in ("remotes/origin", "heads")]
-        cloned = [points_to for name, points_to, _ in refs if name == "refs/remotes/origin/HEAD"]
-        main = next((name for name in [*cloned, *usual] if name in names), "")
-        ahead = self.git("rev-list", "--count", f"{main}..{here}", "--").strip() if here and main else ""
-        if not ahead:
-            return None
-        short = [name.removeprefix("refs/heads/").removeprefix("refs/remotes/") for name in (here, main)]
-        return int(ahead), short[0], short[1]
-
-    @cached_property
     def no_git(self) -> str:
         """Why the git history isn't read. Only the top folder of a repository has one that's all its own."""
         top = self.git("rev-parse", "--show-toplevel").strip()
@@ -337,6 +317,11 @@ class Project:
                 usual.append(path)
         return usual
 
+    def is_inside(self, path: str) -> bool:
+        """Whether this is the project's own file. A link, or a folder that's a link, could lead somewhere else."""
+        full = self.root / path
+        return not full.is_symlink() and full.resolve().is_relative_to(self.root)
+
     def _not_a_file(self, full: Path) -> str:
         """Why this can't be opened as a file, or nothing when it can."""
         try:
@@ -376,7 +361,7 @@ class Project:
             self.left_out.not_opened.append(path)
             return
         # A link could lead outside the project, so it is listed but never followed.
-        if full.is_symlink() or not full.resolve().is_relative_to(self.root):
+        if not self.is_inside(path):
             self.left_out.unread[path] = A_LINK
             return
         try:

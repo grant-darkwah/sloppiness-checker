@@ -61,7 +61,8 @@ class Statement:
     def is_a_sentence(self) -> bool:
         """Text for people in Python code, such as "Select a film to see its rating"."""
         may_be = self.embedded and self.is_kind(r"SELECT|WITH|COPY|CREATE\s+OR(?!\s+REPLACE)")
-        return may_be and not re.search(r"(?i)\bfrom\b|[*=();{}]", self.text)
+        sql = r"(?i)\b(?:from|where|join|group|order|having|limit|union|values)\b|[*=();{}<>]"
+        return may_be and not re.search(sql, self.text)
 
     def line_of(self, node) -> int:
         """Find a node's line from the first name inside it."""

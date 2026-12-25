@@ -1,9 +1,11 @@
 """Every rule the scanner covers must catch a bad example and leave a good one alone."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from examples import COPIED, EXAMPLES, REGISTER
-from helpers import ROOT, broken_rules, project, scan
+from helpers import ROOT, broken_rules, project, scan, write
 from pipeline_examples import GOOD
 
 from data_hygiene.checks import covered_rules
@@ -54,6 +56,20 @@ class FalseAlarms(unittest.TestCase):
             for commits in ((), ("feat: add the export",)):
                 with self.subTest(header=header, git=bool(commits)), project({"out/export.csv": header + "\n1,2\n"}, commits) as folder:
                     self.assertEqual(sum(f.rule_id == "GOV-08" for f in scan(folder).findings), found)
+
+    def test_a_folder_that_leads_out_of_the_project_is_not_searched_for_personal_columns(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({"out/export.csv": "shop,total\n"}, ("feat: add it",)) as folder:
+            write(elsewhere, {"out/export.csv": "customer_email,total\n"})
+            (folder / "out/export.csv").unlink()
+            (folder / "out").rmdir()
+            (folder / "out").symlink_to(Path(elsewhere) / "out")
+            self.assertNotIn("GOV-08", {finding.rule_id for finding in scan(folder).findings})
+
+    def test_loading_personal_data_is_less_serious_than_reporting_it(self):
+        for table, risk in (("sales.customers", "medium"), ("gold.dim_customer", "high")):
+            sql = f"COPY {table} (customer_id, email, phone) FROM '/data/customers.csv' CSV HEADER;\n"
+            with self.subTest(table=table), project({"load.sql": sql}) as folder:
+                self.assertEqual([f.effective_risk for f in scan(folder).findings if f.rule_id == "GOV-03"], [risk])
 
     def test_a_folder_set_earlier_is_safe_to_remove(self):
         script = "#!/bin/bash\nset -euo pipefail\nNS=check; R=$LAKE/check\nrm -rf $R\n"

@@ -231,14 +231,13 @@ def personal_data_in_samples(project: Project) -> Iterator[Finding]:
     for path in project.paths:
         if (
             path.lower().endswith((".csv", ".tsv"))
-            and (path in project.tracked or not project.has_git)
+            and path in project.tracked
             and not is_made_up
             and not project.is_supplied(path)
         ):
-            full = project.root / path
-            if full.is_symlink():
+            if not project.is_inside(path):
                 continue
-            with full.open(encoding="utf-8", errors="replace") as handle:
+            with (project.root / path).open(encoding="utf-8", errors="replace") as handle:
                 header = next(csv.reader(io.StringIO(handle.readline(20_000))), [])
             personal = [name.strip() for name in header if PERSONAL.match(name.strip())]
             if personal:

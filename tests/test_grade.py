@@ -15,7 +15,14 @@ from data_hygiene.model import CATEGORIES, Finding, rules
 from data_hygiene.project import Project
 from data_hygiene.review import combine, load_review, questions
 from data_hygiene.scanner import Result, scan
-from data_hygiene.tracing import files_not_found, load_trace, named_files, read_brief, requirements_in
+from data_hygiene.tracing import (
+    files_not_found,
+    load_trace,
+    named_files,
+    read_brief,
+    requirements_in,
+    there_but_not_text,
+)
 from data_hygiene.training import compare, read_review
 
 CODE = {"load.sql": "-- Loads the shop\nCOPY orders (id) FROM '/data/orders.csv' CSV;\n", "README.md": "# Shop\n\nTotal sales: 10\n"}
@@ -285,6 +292,22 @@ class Commands(unittest.TestCase):
                     items, rejected = load_trace(path, Project(folder))
                     self.assertEqual((items[0].status, bool(rejected)), (status, status != "met"))
                     self.assertEqual("didn't look inside" in " ".join(items[0].evidence), status == "met")
+
+    def test_a_picture_shown_in_a_brief_is_not_work_to_hand_in(self):
+        brief = (
+            "## Deliverables\n\n- A dashboard like ![Example of the layout](images/example.png) in `sales.xlsx`\n"
+            '- A diagram such as <img src="images/other.png" width="80"> in `docs/model.png`\n'
+        )
+        self.assertEqual(list(named_files(brief)), ["sales.xlsx", "docs/model.png"])
+
+    def test_a_folder_that_leads_out_of_the_project_is_no_evidence(self):
+        with tempfile.TemporaryDirectory() as elsewhere, project({**CODE, "docs/arch.png": "a picture"}, ("feat: add it",)) as folder:
+            write(elsewhere, {"docs/arch.png": "somebody else's picture"})
+            self.assertTrue(there_but_not_text(Project(folder), "docs/arch.png"))
+            (folder / "docs/arch.png").unlink()
+            (folder / "docs").rmdir()
+            (folder / "docs").symlink_to(Path(elsewhere) / "docs")
+            self.assertFalse(there_but_not_text(Project(folder), "docs/arch.png"))
 
     def test_the_whole_path_works_and_changes_nothing(self):
         with tempfile.TemporaryDirectory() as elsewhere, project(CODE) as folder:

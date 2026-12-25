@@ -360,9 +360,10 @@ def personal_data_in_reports(project: Project) -> Iterator[Finding]:
             personal = sorted(name for name in names if PERSONAL.match(name))
             if personal:
                 message = f"Loads personal data ({', '.join(personal)}): confirm it's masked before reporting"
-                yield Finding(
-                    "GOV-03", file.path, file.line_of(match.start()), message, short(match[0], 80), "possible", "medium"
-                )  # the source has to be loaded somewhere, so this is less serious than a report that shows it
+                # The source has to be loaded somewhere, so that's less serious than filling a report with it.
+                risk = "" if REPORTING.search(match["table"]) else "medium"
+                line = file.line_of(match.start())
+                yield Finding("GOV-03", file.path, line, message, short(match[0], 80), "possible", risk)
 
 
 @check("STR-02")

@@ -6,7 +6,7 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 
 - **The scanner:** nothing. It runs on this computer and has no network access of its own.
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
-- **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. It's told not to search the web during a review. If you aren't allowed to share the code, use the scanner alone, and put `ai_review = false` in the project's `.data-hygiene.toml`.
+- **Any check in Claude Code, quick or full:** Claude reads your project's files, so their contents go to Anthropic. It's told not to search the web while it checks a project. If you aren't allowed to share the code, use the scanner alone, and put `ai_review = false` in the project's `.data-hygiene.toml`.
 
 `docs/security.md` has the details, and how the checker treats a project you don't trust.
 

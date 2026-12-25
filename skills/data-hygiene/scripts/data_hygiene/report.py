@@ -9,7 +9,7 @@ from .model import CONFIDENCES, PACKS, RISKS, Finding, rules
 from .project import LeftOut
 from .redact import redact
 from .scanner import Dismissal, Result, by_risk
-from .wording import json_text, one_line, plural, prose, safe_code, some, without_password
+from .wording import ended, json_text, one_line, plural, prose, safe_code, some, without_password
 
 PLACES_SHOWN = 5
 FILES_SHOWN = 10
@@ -135,6 +135,8 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
     if unused := sorted(set(PACKS.values()) - result.packs):
         listed = " and ".join([", ".join(unused[:-1]), unused[-1]] if len(unused) > 1 else unused)
         lines.append(f"The rules for {listed} weren't used, because the project has none")
+    if result.main_branch.unknown:
+        lines.append(f"Whether this work is on the main branch: {result.main_branch.unknown}")
     lines += [f"Git history or file list incomplete: {redact(problem)}" for problem in result.git_problems]
     return lines
 
@@ -182,16 +184,23 @@ def not_counted(result: Result) -> list[str]:
 
 
 def missing_from_main(result: Result, name: Callable[[str], str] = one_line) -> str:
-    """Work that somebody who downloads the project wouldn't get, or nothing when it's all on the main branch."""
-    count, here, main = result.not_on_main or (0, "", "")
-    if not count:
+    """Work that somebody who downloads the project wouldn't get, or nothing when none is known."""
+    found = result.main_branch
+    if not found.missing:
         return ""
-    here, main = (name(without_password(branch)) for branch in (here, main))
-    are = "isn't" if count == 1 else "aren't"
+    here, main = (name(without_password(branch)) for branch in (found.here, found.main))
+    where = f"on {here}" if found.here else "here"
+    are = "isn't" if found.missing == 1 else "aren't"
     return (
-        f"{plural(count, 'commit')} on {here} {are} on the main branch, {main}, as far as this copy knows. Somebody who"
-        " downloads the project may not get this work"
+        f"{plural(found.missing, 'commit')} {where} {are} on {main}, the main branch, as far as this copy knows."
+        " Somebody who downloads the project may not get this work"
     )
+
+
+def main_branch_in_words(result: Result) -> str:
+    """For a program or a reviewer: empty means that everything committed is on the main branch."""
+    unknown = result.main_branch.unknown
+    return f"Couldn't tell: {unknown}" if unknown else missing_from_main(result)
 
 
 def dismissal_line(item: Dismissal, name: Callable[[str], str] = one_line) -> str:
@@ -199,7 +208,7 @@ def dismissal_line(item: Dismissal, name: Callable[[str], str] = one_line) -> st
     f = item.finding
     message = prose(f.message) if name is safe_code else f.message
     line = (
-        f"{f.rule_id} {name(without_password(f.location))} ({f.effective_risk}, {f.confidence}): {message}."
+        f"{f.rule_id} {name(without_password(f.location))} ({f.effective_risk}, {f.confidence}): {ended(message)}"
         f"{also(f, name, show_all=True)} Dismissed by {item.by}: {name(item.reason)}"
     )
     if item.confirmed_by:
@@ -269,7 +278,7 @@ def rule_in_markdown(rule_id: str, items: list[Finding], risk: str, *, show_all:
     for item in shown:
         evidence = f" {safe_code(item.evidence)}" if item.evidence else ""
         place = safe_code(without_password(item.location))
-        out.append(f"- {place} ({item.confidence}): {prose(item.message)}.{evidence}{also(item, safe_code)}")
+        out.append(f"- {place} ({item.confidence}): {ended(prose(item.message))}{evidence}{also(item, safe_code)}")
     if len(items) > len(shown):
         out.append(f"- and {len(items) - len(shown)} more places (use `--all` to list them)")
     return [*out, "", f"**Why it matters:** {rule.why}", "", f"**Fix:** {rule.fix}"]
@@ -280,7 +289,7 @@ def rule_in_terminal(rule_id: str, items: list[Finding], risk: str, *, show_all:
     out = [f"  {rule_id}  {rule.title}{note}"]
     shown = places_shown(items, risk, show_all=show_all)
     for f in shown:
-        out.append(f"    - {one_line(without_password(f.location))} ({f.confidence}): {f.message}.{also(f)}")
+        out.append(f"    - {one_line(without_password(f.location))} ({f.confidence}): {ended(f.message)}{also(f)}")
     if len(items) > len(shown):
         out.append(f"    - and {len(items) - len(shown)} more places (use --all)")
     return [*out, f"    Why: {rule.why}", f"    Fix: {rule.fix}", ""]
@@ -370,7 +379,7 @@ def json_content(result: Result) -> dict:
             "sql_not_parsed": names(left_out.unparsed),
             "history_not_searched": left_out.history,
         },
-        "not_on_main_branch": missing_from_main(result),
+        "not_on_main_branch": main_branch_in_words(result),
         "git_problems": result.git_problems,
         "ai_review_off_because": without_password(result.no_ai),
     }

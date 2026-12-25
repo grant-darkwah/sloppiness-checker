@@ -45,6 +45,7 @@ NAMED_FILE = re.compile(
     r"|drawio|dbml|parquet)\b"
     r"|(?<![\w/.])[a-z][\w-]{2,}/(?=[\s).,;:]|$)"
 )
+SHOWN_PICTURE = re.compile(r"(?i)!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>")  # part of the brief itself, not work to hand in
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ x]\])\s+")
 COMMON = {
     "about", "after", "also", "and", "any", "are", "been", "before", "each", "every", "file",
@@ -152,7 +153,7 @@ def named_files(brief: str) -> dict[str, int]:
     for number, kind, text in sections(brief):
         if kind == "background":
             continue
-        for match in NAMED_FILE.finditer(text):
+        for match in NAMED_FILE.finditer(SHOWN_PICTURE.sub(" ", text)):
             found.setdefault(match[0].strip("`"), number)
     return found
 
@@ -234,10 +235,10 @@ def files_not_found(path: Path, project: Project) -> list[str]:
 
 def there_but_not_text(project: Project, path: str) -> bool:
     """Whether this is a file with something in it that no quote can be checked against, such as a picture."""
-    if path not in project.paths or source_of(project, path):
+    if path not in project.paths or source_of(project, path) or not project.is_inside(path):
         return False
     file = project.root / path
-    return file.is_file() and not file.is_symlink() and file.stat().st_size > 0
+    return file.is_file() and file.stat().st_size > 0
 
 
 def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[str]]:

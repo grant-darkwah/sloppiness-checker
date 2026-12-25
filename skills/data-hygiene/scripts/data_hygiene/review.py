@@ -26,12 +26,16 @@ HOW_TO = [
     "findings: needed for 'problem'. Each has path, line, quote, message and confidence (certain, likely or possible).",
     "quote: copied exactly from that line of the file. The tool looks it up, and drops the finding if it isn't there.",
     "For something that's missing altogether, leave path and quote empty, and say in 'searched' where you looked.",
-    "risk: optional. Set it only when this case is more or less serious than the rule's usual risk.",
-    "scan_findings: open the code behind each one, then set verdict to real or false_alarm, with a reason.",
+    "risk: critical, high, medium or low. Leave it out to keep the rule's usual risk. Set it to critical, whatever the"
+    " rule, when following the project as written would give away personal details or a login, lose data, or give"
+    " wrong figures without anyone noticing. A false promise counts too, such as 'anonymous' or 'safe to run again'.",
+    "scan_findings: open the code behind each one, except in a file that's meant to hold real logins, then"
+    " set verdict to real or false_alarm, with a reason.",
     "A critical finding that you call a false alarm stays in the report until a person confirms it.",
     "extra_findings: a problem you noticed that the scanner missed, under any rule id. Same fields, plus 'rule'.",
     "message: say what's wrong and why it matters, then 'Fix:' and what to change in this project.",
-    "left_out: files the scanner didn't check in full. Read them if you can, and say in a note what you couldn't.",
+    "left_out: files the scanner didn't check in full. Read them if you can, except those meant for"
+    " real logins, such as .env, and say in a note what you couldn't.",
     "Never copy a password, key or anyone's personal data into this file.",
 ]
 HOW_TO_GIVE_LEVELS = [

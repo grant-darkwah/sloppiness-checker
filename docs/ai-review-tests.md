@@ -4,7 +4,7 @@ Status: tested on 25 December 2026, for 1.0.0.
 
 The scanner has automatic tests, but the AI review can't: it reads and judges, and two runs never use the same words. So it was tried on real requests, and the results were checked by hand against the files.
 
-**The tests were run and judged by Claude, which also wrote most of this tool.** Claude wrote the pass marks before each run, and opened the lines behind the main claims. No person has repeated them yet.
+**The tests were run and judged by Claude, which also wrote most of this tool.** Claude wrote the pass marks before the runs, except for the repeated quick checks, and opened the lines behind the main claims. No person has repeated them yet.
 
 ## With and without the tool
 
