@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0 (25 December 2026)
 
 Sturdier, faster, and ready for automatic checks. The scanner finds the same things as 0.6.0.
 
