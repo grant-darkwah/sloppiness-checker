@@ -6,14 +6,15 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
+from .inputs import InputError, read_text
 from .model import Finding, rules
 from .wording import one_line
 
 SETTINGS_NAME = ".data-hygiene.toml"
 
 
-class SettingsError(ValueError):
-    """The settings file can't be used as written."""
+class SettingsError(InputError):
+    """The settings, or the options on the command line, can't be used as written."""
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class Settings:
     exclude: tuple[str, ...] = ()
     supplied: tuple[str, ...] = ()
     exemptions: list[Exemption] = field(default_factory=list)
+    ai_review: bool = True  # false when the project's code mustn't be shared with an AI service
 
 
 def named_places(values: object, name: str) -> tuple[str, ...]:
@@ -88,24 +90,26 @@ def read_exception(entry: object) -> Exemption:
 def load_settings(path: Path | None, root: Path) -> Settings:
     """Read the named file, or the project's own one if it has any."""
     chosen = path or root / SETTINGS_NAME
-    if not chosen.is_file():
-        if path:
-            raise SettingsError(f"The settings file {path} doesn't exist")
+    if not path and not chosen.exists():
         return Settings()
     try:
-        content = tomllib.loads(chosen.read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-        raise SettingsError(f"{chosen} can't be read: {error}") from error
+        content = tomllib.loads(read_text(chosen))
+    except (tomllib.TOMLDecodeError, RecursionError) as error:
+        raise SettingsError(f"{chosen} isn't a valid settings file: {error}") from error
     try:
-        if unknown := set(content) - {"exclude", "supplied", "exceptions"}:
+        if unknown := set(content) - {"exclude", "supplied", "exceptions", "ai_review"}:
             raise SettingsError(f"unknown settings: {', '.join(sorted(unknown))}")
         exceptions = content.get("exceptions", [])
         if not isinstance(exceptions, list):
             raise SettingsError("exceptions have to be written as [[exceptions]] tables")
+        ai_review = content.get("ai_review", True)
+        if not isinstance(ai_review, bool):
+            raise SettingsError("ai_review has to be true or false, without quotes")
         return Settings(
             named_places(content.get("exclude", []), "exclude"),
             named_places(content.get("supplied", []), "supplied"),
             [read_exception(entry) for entry in exceptions],
+            ai_review,
         )
     except SettingsError as error:
         raise SettingsError(f"{chosen}: {error}") from error

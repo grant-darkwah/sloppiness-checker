@@ -4,6 +4,7 @@ import ast
 import re
 from collections.abc import Iterator
 
+from ..code_tree import walk
 from ..model import Finding
 from ..project import Project, SourceFile
 from .python_code import called, keywords, parse
@@ -27,14 +28,16 @@ REMOVED = re.compile(
 
 def dag_files(project: Project) -> list[SourceFile]:
     """The project's own files that define a DAG."""
-    found = []
-    for file in project.python:
-        tree = parse(file)
-        if tree is None or file.is_test or "airflow" not in file.text:
-            continue
-        if any(is_dag_call(node) or is_dag_function(node) for node in ast.walk(tree)):
-            found.append(file)
-    return found
+    if "_dag_files" not in project.__dict__:
+        project.__dict__["_dag_files"] = [file for file in project.python if defines_dag(file)]
+    return project.__dict__["_dag_files"]
+
+
+def defines_dag(file: SourceFile) -> bool:
+    tree = parse(file)
+    if tree is None or file.is_test or "airflow" not in file.text:
+        return False
+    return any(is_dag_call(node) or is_dag_function(node) for node in walk(tree))
 
 
 def is_dag_call(node: ast.AST) -> bool:
@@ -48,13 +51,13 @@ def is_dag_function(node: ast.AST) -> bool:
 
 
 def dag_calls(file: SourceFile) -> list[ast.Call]:
-    return [node for node in ast.walk(parse(file)) if is_dag_call(node)]
+    return [node for node in walk(parse(file)) if is_dag_call(node)]
 
 
 def shared_settings(project: Project, file: SourceFile) -> list[SourceFile]:
     """The file, and any of the project's own modules it imports, where default settings may live."""
     names = set()
-    for node in ast.walk(parse(file)):
+    for node in walk(parse(file)):
         if isinstance(node, ast.ImportFrom) and node.module:
             names.update({node.module.rsplit(".", 1)[-1], *(alias.name for alias in node.names)})
         elif isinstance(node, ast.Import):
@@ -65,7 +68,7 @@ def shared_settings(project: Project, file: SourceFile) -> list[SourceFile]:
 def set_for_all(project: Project, file: SourceFile, *names: str) -> bool:
     """Whether a setting applies to every task: in default_args, on the DAG, or in Airflow's own settings."""
     for source in shared_settings(project, file):
-        for node in ast.walk(parse(source) or ast.Module([], [])):
+        for node in walk(parse(source) or ast.Module([], [])):
             if isinstance(node, ast.Dict):
                 for key, value in zip(node.keys, node.values, strict=True):
                     if isinstance(key, ast.Constant) and key.value in names and not is_off(value):
@@ -73,8 +76,11 @@ def set_for_all(project: Project, file: SourceFile, *names: str) -> bool:
             elif isinstance(node, ast.Call) and (is_dag_call(node) or called(node) == "dict"):
                 if any(word.arg in names and not is_off(word.value) for word in node.keywords):
                     return True
-    everywhere = "|".join(name.upper() for name in names)
-    return any(re.search(rf"AIRFLOW__\w+__DEFAULT_(?:TASK_)?(?:{everywhere})\b", f.text) for f in project.files)
+    known = project.__dict__.setdefault("_airflow_defaults", {})
+    if names not in known:
+        everywhere = re.compile(rf"AIRFLOW__\w+__DEFAULT_(?:TASK_)?(?:{'|'.join(name.upper() for name in names)})\b")
+        known[names] = any("AIRFLOW__" in file.text and everywhere.search(file.text) for file in project.files)
+    return known[names]
 
 
 def is_off(value: ast.AST) -> bool:
@@ -86,7 +92,7 @@ DOES_NOTHING = ("DummyOperator", "EmptyOperator")
 
 def tasks(file: SourceFile) -> Iterator[tuple[ast.AST, str, ast.Call | None]]:
     """Every task that does something: (where it is, its name, the call holding its settings)."""
-    for node in ast.walk(parse(file)):
+    for node in walk(parse(file)):
         if isinstance(node, ast.Call) and called(node).rsplit(".", 1)[-1] in DOES_NOTHING:
             continue
         if isinstance(node, ast.Call) and called(node).endswith(("Operator", "Sensor")):
@@ -140,12 +146,12 @@ def dates_from_the_clock(project: Project) -> Iterator[Finding]:
         # A time kept only to say when something happened doesn't choose the data.
         only_notes = {
             id(part)
-            for node in ast.walk(tree)
+            for node in walk(tree)
             if isinstance(node, ast.Assign | ast.keyword)
             and re.search(r"(?i)(?:_at|_time|started|finished)$", assigned_name(node))
-            for part in ast.walk(node.value)
+            for part in walk(node.value)
         }
-        for node in ast.walk(tree):
+        for node in walk(tree):
             text = node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
             from_clock = isinstance(node, ast.Call) and NOW.search(called(node)) and id(node) not in only_notes
             if from_clock or re.search(r"\$\(date\b|`date\b", text):

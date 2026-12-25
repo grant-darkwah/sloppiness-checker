@@ -1,24 +1,37 @@
 """The command line."""
 
 import argparse
-import json
+import os
 import sys
-import zipfile
+import traceback
 from pathlib import Path
+from typing import NamedTuple
 
 from . import __version__
 from .grade_report import marks_json, marks_markdown, trace_markdown, train_markdown
 from .grading import grade
+from .inputs import InputError, read_json, read_text
 from .model import CATEGORIES, RISKS, rules, rules_in
 from .project import SUPPLIED_FOLDERS, Project
 from .redact import redact
 from .report import FORMATS, as_markdown, json_content, left_out_lines, risks_in
 from .review import blank_review, combine, load_review
-from .scanner import Result, load_baseline, save_baseline, scan
+from .scanner import CHECK_FAILED, Result, load_baseline, save_baseline, scan
 from .settings import Settings, SettingsError, load_settings, named_places
 from .tracing import blank_trace, files_not_found, load_trace, read_brief
 from .training import compare, read_review, saved_marks
-from .wording import json_text, one_line, without_password
+from .wording import json_text, one_line, plural, without_password
+
+
+class Outcome(NamedTuple):
+    """What a command wrote, the same in a few words, and why --fail-on fails it, if it does."""
+
+    text: str
+    short: str
+    failing: str = ""
+
+
+FAIL_ON = ("critical", "high")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     scanning.add_argument("--all", action="store_true", help="list every place, not just the first few")
     scanning.add_argument("--baseline", type=Path, help="hide findings saved in this file")
     scanning.add_argument("--save-baseline", type=Path, help="save today's findings to this file")
+    add_fail_on(scanning)
 
     asking = commands.add_parser("checklist", help="write the questions only a reader can answer, for the AI review")
     add_project_options(asking)
@@ -46,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     reporting.add_argument("--format", choices=("json", "markdown"), default="markdown")
     reporting.add_argument("--all", action="store_true", help="list every place, not just the first few")
     reporting.add_argument("--lab-marks", action="store_true", help="also estimate the marks a lab would lose")
+    add_fail_on(reporting)
     reporting.add_argument("--lab", default="", help="with --lab-marks: a kind of lab with no past review yet")
 
     tracing = commands.add_parser("trace", help="link each requirement in the brief to its evidence")
@@ -69,6 +84,11 @@ def add_project_options(command: argparse.ArgumentParser) -> None:
     command.add_argument("--settings", type=Path, help="settings file (default: .data-hygiene.toml in the project)")
     command.add_argument("--supplied", action="append", default=[], metavar="PATH",
                          help="a file or folder handed out with the lab, so not checked as your work")  # fmt: skip
+
+
+def add_fail_on(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--fail-on", choices=FAIL_ON,
+                         help="for automatic checks: exit with 1 when a finding is this serious, or more")  # fmt: skip
 
 
 def explain(rule_id: str | None) -> str:
@@ -98,9 +118,32 @@ def settings_for(options: argparse.Namespace) -> Settings:
     for target in (options.output, getattr(options, "save_baseline", None)):
         if target and target.resolve().is_relative_to(root.resolve()):
             raise SettingsError(f"{target} is inside the project, which this tool never changes. Choose another place.")
+        can_write(target)
     settings = load_settings(options.settings, root)
+    if not settings.ai_review:
+        keep_from_ai(options)
     settings.supplied = (*settings.supplied, *named_places(options.supplied, "supplied"))
     return settings
+
+
+def can_write(target: Path | None) -> None:
+    """Find out before a long scan, not after it."""
+    if target and target.is_dir():
+        raise SettingsError(f"{target} is a folder. Give the name of a file to write")
+    if target and not target.parent.is_dir():
+        raise SettingsError(f"{target} can't be written, because the folder {target.parent} doesn't exist")
+
+
+def keep_from_ai(options: argparse.Namespace) -> None:
+    """Refuse what would hand the project's code to an AI service, when its settings turn the AI review off."""
+    off = "This project's settings turn the AI review off (ai_review = false)"
+    if options.command in ("checklist", "trace") or getattr(options, "review", None):
+        raise SettingsError(f"{off}, so only 'scan' and a 'report' without --review can be used")
+    if os.environ.get("CLAUDECODE") and not options.output:
+        raise SettingsError(
+            f"{off}, and Claude Code started this command, so it would see the lines of code in the report. Add"
+            " --output FILE, and leave that file for a person to open"
+        )
 
 
 def open_project(options: argparse.Namespace, settings: Settings) -> Project:
@@ -111,7 +154,23 @@ def summary(result: Result) -> str:
     return f"{len(result.findings)} findings ({result.summary})"
 
 
-def run_scan(options: argparse.Namespace) -> tuple[str, str]:
+def why_failing(result: Result, level: str | None) -> str:
+    """The reasons to stop an automatic check, or nothing. What wasn't checked can't pass."""
+    if not level:
+        return ""
+    serious = RISKS[: RISKS.index(level) + 1]
+    broken = sum(why.startswith(CHECK_FAILED) for why in result.not_checked.values())
+    reasons = [f"{plural(result.count(risk), f'{risk} finding')}" for risk in serious if result.count(risk)]
+    if waiting := len(result.to_confirm):
+        reasons.append(f"{plural(waiting, 'dismissed finding')} that a person still has to confirm")
+    if broken:
+        reasons.append(f"{plural(broken, 'rule')} whose check broke")
+    if not result.files_judged:
+        reasons.append("no files were checked")
+    return ", ".join(reasons)
+
+
+def run_scan(options: argparse.Namespace) -> Outcome:
     settings = settings_for(options)
     baseline = load_baseline(options.baseline) if options.baseline else None
     result = scan(options.project, settings, baseline, rules_in(options.only) if options.only else None)
@@ -119,16 +178,18 @@ def run_scan(options: argparse.Namespace) -> tuple[str, str]:
         count = save_baseline(options.save_baseline, result)
         risks = risks_in([*result.findings, *result.known])
         print(f"Saved {count} findings to {options.save_baseline}: {risks or 'none'}", file=sys.stderr)
-    return FORMATS[options.format](result, show_all=options.all), summary(result)
+    text = FORMATS[options.format](result, show_all=options.all)
+    return Outcome(text, summary(result), why_failing(result, options.fail_on))
 
 
-def run_checklist(options: argparse.Namespace) -> tuple[str, str]:
+def run_checklist(options: argparse.Namespace) -> Outcome:
     result = scan(options.project, settings_for(options))
     text = blank_review(result, left_out_lines(result.left_out, show_all=True), lab_marks=options.lab_marks)
-    return text, f"questions to answer, and {len(result.findings) + len(result.trial)} scan findings to confirm"
+    to_judge = len(result.findings) + len(result.trial)
+    return Outcome(text, f"questions to answer, and {to_judge} scan findings to confirm")
 
 
-def run_report(options: argparse.Namespace) -> tuple[str, str]:
+def run_report(options: argparse.Namespace) -> Outcome:
     if options.lab and not options.lab_marks:
         raise SettingsError("--lab only matters with --lab-marks")
     settings = settings_for(options)
@@ -141,31 +202,34 @@ def run_report(options: argparse.Namespace) -> tuple[str, str]:
         content = json_content(result)
         if options.lab_marks:
             content["lab_marks"] = marks_json(categories, options.lab)
-        return json_text(content), summary(result)
-    text = as_markdown(result, show_all=options.all)
-    return text + (marks_markdown(result, categories, options.lab) if options.lab_marks else ""), summary(result)
+        text = json_text(content)
+    else:
+        text = as_markdown(result, show_all=options.all)
+        text += marks_markdown(result, categories, options.lab) if options.lab_marks else ""
+    return Outcome(text, summary(result), why_failing(result, options.fail_on))
 
 
-def run_trace(options: argparse.Namespace) -> tuple[str, str]:
+def run_trace(options: argparse.Namespace) -> Outcome:
     project = open_project(options, settings_for(options))
     if options.answers:
         items, rejected = load_trace(options.answers, project)
         not_found = files_not_found(options.answers, project)
         text = trace_markdown(without_password(project.root.name), items, rejected, not_found, project.left_out)
-        return text, f"{len(items)} requirements"
+        return Outcome(text, f"{len(items)} requirements")
     if not options.brief:
         raise SettingsError("Give --brief to make the list, or --answers to check a filled-in one")
-    return blank_trace(read_brief(options.brief), project), "requirements to fill in"
+    return Outcome(blank_trace(read_brief(options.brief), project), "requirements to fill in")
 
 
-def run_train(options: argparse.Namespace) -> tuple[str, str]:
-    saved = json.loads(options.grade.read_text(encoding="utf-8"))
+def run_train(options: argparse.Namespace) -> Outcome:
+    can_write(options.output)
+    saved = read_json(options.grade, "'report --lab-marks --format json'")
     try:
         marks = saved_marks(saved)
     except ValueError as error:
         raise SettingsError(f"{options.grade} can't be compared: {error}") from error
-    outcome = compare(read_review(options.review.read_text(encoding="utf-8")), marks)
-    return train_markdown(options.review, outcome), f"{len(outcome['missed'])} remarks missed"
+    outcome = compare(read_review(read_text(options.review)), marks)
+    return Outcome(train_markdown(options.review, outcome), f"{len(outcome['missed'])} remarks missed")
 
 
 COMMANDS = {
@@ -174,19 +238,34 @@ COMMANDS = {
 
 
 def main(arguments: list[str] | None = None) -> int:
-    """Return 0 when the command ran, whatever it found, and 2 when it couldn't run."""
+    """Return 0 when the command ran, 1 when it ran and --fail-on fails what it found, and 2 when it couldn't run."""
     options = build_parser().parse_args(arguments)
     try:
         if options.command == "explain":
             print(explain(options.rule))
             return 0
-        text, short = COMMANDS[options.command](options)
+        outcome = COMMANDS[options.command](options)
         if options.output:
-            options.output.write_text(text, encoding="utf-8")
-            print(f"Written to {options.output}: {short}")
+            options.output.write_text(outcome.text, encoding="utf-8")
+            print(f"Written to {options.output}: {outcome.short}")
         else:
-            print(text)
-    except (SettingsError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-        print(f"hygiene: {one_line(redact(str(error)))}", file=sys.stderr)
-        return 2
+            print(outcome.text)
+    except InputError as error:
+        return stop(str(error))
+    except OSError as error:
+        return stop(f"{error.filename or 'a file'}: {error.strerror or type(error).__name__}")
+    except KeyboardInterrupt:
+        return stop("stopped before it finished")
+    except Exception as error:  # the checker's own fault, told without quoting the project
+        calls = traceback.extract_tb(error.__traceback__)[-3:]
+        place = " > ".join(f"{Path(call.filename).name}:{call.lineno}" for call in calls)
+        return stop(f"the checker itself broke ({type(error).__name__} at {place}). This isn't a fault in your project")
+    if outcome.failing:
+        print(f"hygiene: failed by --fail-on {options.fail_on}: {outcome.failing}", file=sys.stderr)
+        return 1
     return 0
+
+
+def stop(why: str) -> int:
+    print(f"hygiene: {one_line(redact(why))}", file=sys.stderr)
+    return 2

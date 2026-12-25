@@ -46,6 +46,13 @@ LOGIN = re.compile(
     | \b(?:x-auth|x-\w{1,20}-key)[\w-]{0,20}['"]?\s?[:,=] | \b_?auth['"]?\s?[:=]\s?['"]
     """
 )
+# A line without any of these can't match LOGIN, which is slow to try on every line.
+LOGIN_WORDS = (
+    "auth", "fernet", "minio", "jwt.", "hmac.", ".login(", "url.create", "requirepass", "mc", "kinit", "lftp",
+    "airflow", "insert", "@", "connect", "sqlplus", "expdp", "impdp", "sqlldr", "sudo", "stdin", "chpasswd",
+    "with-token", "slack", "webhook", "logic.azure", "appid", "app_id", "x-",
+)  # fmt: skip
+LOGIN_SHAPES = re.compile(r"(?i)[\s'\"]-{1,2}[apw]|(?:^|\s)-(?:[a-z]{0,8}u|-user)|[?&;]\w+=")
 OPENS_LOGIN = re.compile(
     r"(?i)(?:\bauth\s?=\s?[(\[]|auth\s?\(|\b(?:fernet|minio)\s?\(|connect\w*\(|\.login\(|url\.create\(|jwt\.\w+\()\s*$"
 )
@@ -100,7 +107,7 @@ def may_hold_secret(line: str) -> bool:
     if len(line) > LONGEST_LINE or (len(line) > LONGEST_NAMED_LINE and names_secret(line)):
         return True
     line = line.replace('\\"', '"').replace("\\'", "'")
-    if LOGIN.search(line) or CUT_SHORT[0].search(line) or "PRIVATE KEY" in line:
+    if is_login(line) or CUT_SHORT[0].search(line) or "PRIVATE KEY" in line:
         return True
     if (address := ADDRESS_LOGIN.search(line)) and not harmless_login(address["login"]):
         return True
@@ -111,6 +118,15 @@ def may_hold_secret(line: str) -> bool:
     for pattern in HARMLESS:
         line = pattern.sub(" ", line)
     return COULD_BE_A_VALUE.search(line) is not None or NEXT_WORD.search(line) is not None
+
+
+def is_login(line: str) -> bool:
+    """Whether the line logs in to something, or takes a password without naming it."""
+    if line.isascii():  # some other letters count as these ones when upper and lower case are treated alike
+        lowered = line.lower()
+        if not any(word in lowered for word in LOGIN_WORDS) and not LOGIN_SHAPES.search(line):
+            return False
+    return LOGIN.search(line) is not None
 
 
 def harmless_login(login: str) -> bool:
@@ -147,12 +163,12 @@ def lines_beside(lines: list[str], index: int) -> range:
         return range(index, index + 1)
     if "PRIVATE KEY" in line and "BEGIN" in line:
         return until(re.compile("-----END"), KEY_LINES)
-    if OPENS_LOGIN.search(line):
+    if line.rstrip().endswith(("(", "[")) and OPENS_LOGIN.search(line):
         return deeper(lines, index)
     if re.match(r"(?i)\s*insert\s+into\b", line):
         statement = until(re.compile(r";\s*(?:--.*)?$"), SEED_LINES)
         columns = "\n".join(lines[index : min(statement.stop, index + 40)])[:4000]
-        return statement if names_secret(columns) or LOGIN.search(line) else range(index, index)
+        return statement if names_secret(columns) or is_login(line) else range(index, index)
     if not names_secret(line):
         return range(index, index)
     if "</name>" in line:
@@ -207,19 +223,20 @@ def lines_of(text: str) -> list[str]:
     return lines if lines[-1] else lines[:-1]
 
 
+@lru_cache(maxsize=5000)
 def hidden_lines(text: str) -> frozenset[int]:
     """The numbers of the lines that must not be quoted, counted from 1."""
     lines = lines_of(text)
     hidden = {number for number, line in enumerate(lines, 1) if may_hold_secret(line)}
-    index = 0
-    while index < len(lines):
+    for index, line in enumerate(lines):
         hidden.update(near + 1 for near in lines_beside(lines, index))
+        if not line.endswith("\\"):
+            continue
         end = index  # a command split over lines with \\ is judged as one line
         while end < len(lines) - 1 and end - index < LINES_AFTER and lines[end].endswith("\\"):
             end += 1
         if end > index and may_hold_secret(" ".join(line.rstrip("\\") for line in lines[index : end + 1])):
             hidden.update(range(index + 1, end + 2))
-        index += 1
     # A key is hidden even when a report quotes only the first half of its line.
     for kind, pattern in SECRET_PATTERNS.items():
         if any(marker in text for marker in MARKERS[kind]):
@@ -237,7 +254,7 @@ def secret_values(lines: list[str], hidden: frozenset[int]) -> SecretValues:
         if len(line) > LONGEST_LINE:
             continue
         given = hide(line)[1] if len(line) <= LONGEST_NAMED_LINE else []
-        if LOGIN.search(line):
+        if is_login(line):
             given = [*given, *SHORT_OPTION.findall(line)]
         for value in (*given, *PARTS.findall(line)):
             named = names_secret(value)
@@ -263,7 +280,7 @@ def is_unusual(value: str) -> bool:
 
 def redact_brief(text: str) -> str:
     """For a line of a brief or a real review: hidden whole when it holds a login command, else only its secrets."""
-    return HIDDEN if LOGIN.search(text) else redact(text)
+    return HIDDEN if is_login(text) else redact(text)
 
 
 def quote(excerpt: str, text: str = "", hidden: frozenset[int] = frozenset(), line: int = 0,

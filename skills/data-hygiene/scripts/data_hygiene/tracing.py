@@ -1,13 +1,14 @@
 """Link each requirement in a lab brief to the evidence that it was met."""
 
-import json
 import re
 import zipfile
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 
+from .inputs import MISSHAPEN, InputError, part, read_json, read_text
 from .project import Project
 from .quotes import quote_problem, said
 from .redact import HIDDEN, names_a_secret, redact
@@ -15,6 +16,7 @@ from .secret_lines import TABLE_RULE, redact_brief
 from .wording import json_text, one_line
 
 STATUSES = ("met", "partly", "missing", "not_checked")
+MADE_BY = "the 'trace' command"
 MAX_BRIEF_BYTES = 5_000_000
 ASKS = re.compile(
     r"(?i)\b(?:must|should|need(?:s|ed)? to|required?|deliver(?:able|ables)?|submit|include|provide|create|build|write"
@@ -58,21 +60,25 @@ class Requirement:
 
 
 def read_brief(path: Path) -> str:
-    if path.stat().st_size > MAX_BRIEF_BYTES:
-        raise ValueError(f"{path} is too large to be a brief")
-    if path.suffix.lower() == ".docx":
-        with zipfile.ZipFile(path) as bundle:
-            if bundle.getinfo("word/document.xml").file_size > MAX_BRIEF_BYTES * 4:
-                raise ValueError(f"{path} is too large to be a brief")
-            markup = bundle.read("word/document.xml").decode("utf-8", "replace")
+    if path.is_file() and path.stat().st_size > MAX_BRIEF_BYTES:
+        raise InputError(f"{path} is too large to be a brief")
+    if path.suffix.lower() == ".docx" and path.is_file():
+        try:
+            with zipfile.ZipFile(path) as bundle:
+                if bundle.getinfo("word/document.xml").file_size > MAX_BRIEF_BYTES * 4:
+                    raise InputError(f"{path} is too large to be a brief")
+                markup = bundle.read("word/document.xml").decode("utf-8", "replace")
+        except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as error:
+            advice = "Open it in Word and save it again, without a password, or save it as text"
+            raise InputError(f"{path} isn't a Word document that can be read. {advice}") from error
         markup = re.sub(r"<w:numPr\b", "\x00<w:numPr", markup)
         paragraphs = re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)
         texts = [unescape(re.sub(r"<[^>]+>|\x00", "", item)) for item in paragraphs]
         lines = [f"- {text}" if "\x00" in item else text for item, text in zip(paragraphs, texts, strict=True)]
         return "\n".join(lines)
-    if path.suffix.lower() not in (".md", ".txt"):
-        raise ValueError("The brief has to be a .md, .txt or .docx file. Save a PDF as text first.")
-    return path.read_text(encoding="utf-8")
+    if path.is_file() and path.suffix.lower() not in (".md", ".txt"):
+        raise InputError("The brief has to be a .md, .txt or .docx file. Save a PDF as text first.")
+    return read_text(path)
 
 
 def section_kind(title: str) -> str:
@@ -197,21 +203,28 @@ def blank_trace(brief: str, project: Project) -> str:
 
 def files_not_found(path: Path, project: Project) -> list[str]:
     """Files the brief names that still aren't in the project, looked up again rather than trusted."""
-    entries = json.loads(path.read_text(encoding="utf-8")).get("named_files", [])
-    names = [str(entry.get("name", "")) for entry in entries]
+    entries = part(path, read_json(path, MADE_BY), "named_files", list)
+    names = [str(entry.get("name") or "") if isinstance(entry, dict) else str(entry or "") for entry in entries]
     return [redact(name) for name in names if name and not places_for(name, project)]
 
 
 def load_trace(path: Path, project: Project) -> tuple[list[Requirement], list[str]]:
     """Read a filled-in trace. A claim whose evidence doesn't hold up goes back to 'not checked'."""
-    content = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(content, dict) or content.get("version") != 1 or "requirements" not in content:
-        raise ValueError(f"{path} isn't a file made by the 'trace' command")
+    content = read_json(path, MADE_BY, version=1)
+    if "requirements" not in content:
+        raise InputError(f"{path} isn't a file made by {MADE_BY}: it has no 'requirements'")
     items, rejected = [], []
-    for number, entry in enumerate(content["requirements"], 1):
+    for number, entry in enumerate(part(path, content, "requirements", list), 1):
+        if not isinstance(entry, dict):
+            rejected.append(f"requirement {number} {MISSHAPEN}")
+            continue
         item = Requirement(number, entry.get("brief_line") or 0, redact_brief(str(entry.get("text", ""))))
         item.note = one_line(redact(str(entry.get("note") or ""), project.secret_values))
-        for proof in entry.get("evidence", []):
+        proofs = entry.get("evidence") or []
+        for proof in proofs if isinstance(proofs, list) else [proofs]:
+            if not isinstance(proof, dict):
+                rejected.append(f"requirement {number}: its evidence {MISSHAPEN}")
+                continue
             place, line = str(proof.get("path", "")), proof.get("line")
             line = line if isinstance(line, int) else 0
             problem = quote_problem(project, place, line, str(proof.get("quote", "")))

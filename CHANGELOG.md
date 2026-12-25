@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+Sturdier, faster, and ready for automatic checks. The scanner finds the same things as 0.6.0.
+
+- **A damaged file no longer ends in a Python error.** Every review, trace, baseline, saved report, brief or settings file that can't be used is refused by name, with the reason. One damaged answer in a review is listed in the report, and the rest still counts. Files saved by Windows Notepad work too.
+- **A missing package or an old Python stops the checker, with the steps to set it up.** Before, it carried on and skipped some checks.
+- **`--fail-on critical` or `--fail-on high`** makes `scan` and `report` exit with 1, so an automatic check can stop a change. A dismissed critical finding that no person has confirmed still fails, and so does a check that broke.
+- **`ai_review = false`** in a project's settings turns the AI review off, for code that mustn't be shared with an AI service.
+- **`docs/security.md`** says what the checker reads, what it sends, and how it treats a project you don't trust.
+- **About twice as fast.** Projects with about 100 files take 3 to 5 seconds on a laptop, and one with 402 takes about 11. The findings of 29 projects were compared, and all are the same.
+- A place that can't be written to is refused before the scan, not after it.
+
 ## 0.6.0 (24 December 2026)
 
 The checker now covers five more topics: data transformation and orchestration, Power BI, data governance and security, GitHub Actions, and testing. The rules follow guides from Microsoft, GitHub, dbt, Airflow and Databricks, which `docs/rules.md` links to.

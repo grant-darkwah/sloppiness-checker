@@ -1,22 +1,13 @@
 """Split SQL into statements, and find SQL written inside Python code."""
 
-import ast
 import logging
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
-try:
-    import sqlglot
-    from sqlglot import exp
-    from sqlglot.errors import SqlglotError
-except ImportError:  # the text-based SQL checks still work without it
-    sqlglot = exp = None
-
-    class SqlglotError(Exception):
-        """Stand-in, so the except clause below is always valid."""
-
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 logging.getLogger("sqlglot").setLevel(logging.CRITICAL)
 
@@ -31,6 +22,8 @@ STARTS_LIKE_SQL = re.compile(
     r"|DROP\s+(?:TABLE|SCHEMA|VIEW|NAMESPACE))",
     re.I,
 )
+
+SQL_WORD = re.compile(r"(?i)select|with|insert|update|delete|create|merge|alter|truncate|copy|drop")
 
 
 @dataclass(frozen=True)
@@ -51,9 +44,7 @@ class Statement:
 
     @cached_property
     def tree(self):
-        """The parsed statement, or None when the parser is missing or can't read it."""
-        if sqlglot is None:
-            return None
+        """The parsed statement, or None when the parser can't read it."""
         for dialect in ("postgres", "spark"):
             try:
                 return sqlglot.parse_one(self.text, read=dialect)
@@ -125,16 +116,7 @@ def split_statements(path: str, text: str, first_line: int = 1, *, embedded: boo
     return statements
 
 
-def python_strings(tree: ast.AST) -> Iterator[tuple[ast.AST, str]]:
-    """Yield each string in the code, with {placeholders} replaced by a plain name."""
-    inside = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in ast.walk(node)}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            parts = [part.value if isinstance(part, ast.Constant) else "placeholder" for part in node.values]
-            yield node, "".join(parts)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in inside:
-            yield node, node.value
-
-
 def looks_like_sql(text: str) -> bool:
+    if not SQL_WORD.search(text):
+        return False  # most text, and this is much quicker than taking out the comments first
     return STARTS_LIKE_SQL.match(hide_comments(text)) is not None

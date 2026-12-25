@@ -13,6 +13,10 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/data-hygiene/scripts"))
 
+from data_hygiene import needs  # noqa: E402 - needs the path above
+
+needs.stop_if_missing()
+
 from data_hygiene.checks import covered_rules  # noqa: E402 - needs the path above
 from data_hygiene.model import CATEGORIES, rules  # noqa: E402
 from data_hygiene.settings import SettingsError, named_places  # noqa: E402

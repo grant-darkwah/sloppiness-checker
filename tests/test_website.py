@@ -187,7 +187,7 @@ class Website(unittest.TestCase):
         with copy_of({**SHOP, ".data-hygiene.toml": "exclude = ["}):
             job = self.finish(self.start())
         self.assertEqual(job["state"], "failed")
-        self.assertIn("can't be read", job["error"])
+        self.assertIn("isn't a valid settings file", job["error"])
         self.assertNotIn("/tmp", job["error"])
 
     def test_a_check_can_be_cancelled(self):

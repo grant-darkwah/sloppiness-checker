@@ -96,7 +96,23 @@ def saved_marks(content: object) -> dict:
     marks = content.get("lab_marks", content) if isinstance(content, dict) else None
     if not isinstance(marks, dict) or "categories" not in marks:
         raise ValueError("it has no lab marks. Save it with: report --lab-marks --format json")
+    if not is_whole(marks):
+        raise ValueError("its lab marks are damaged. Save it again with: report --lab-marks --format json")
     return marks
+
+
+def is_whole(marks: dict) -> bool:
+    """Whether everything that a comparison needs is there."""
+
+    def has(entry: object, **kinds: type) -> bool:
+        return isinstance(entry, dict) and all(isinstance(entry.get(name), kind) for name, kind in kinds.items())
+
+    number = int | float
+    return has(marks, categories=list, expected_total=number, worst_total=number) and all(
+        has(entry, name=str, findings=list, expected=number, worst=number)
+        and all(has(item, path=str, rule=str, also=list) for item in entry["findings"])
+        for entry in marks["categories"]
+    )
 
 
 def compare(review: RealReview, saved: dict) -> dict:

@@ -112,9 +112,14 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
     lines = left_out_lines(result.left_out, show_all=show_all, name=name)
     for reason, count in Counter(result.not_checked.values()).most_common():
         if reason == "needs the AI review":
+            covers = (
+                "The AI review covers them: ask Claude for a full review"
+                if result.ai_review
+                else "The AI review would cover them, but the project's settings turn it off"
+            )
             lines.append(
                 f"{plural(count, 'rule')} that a script can't judge, such as whether the totals add up or a decision"
-                " has a good reason. The AI review covers them: ask Claude for a full review"
+                f" has a good reason. {covers}"
             )
         elif reason == "not built yet":
             titles = [rules()[rule].title for rule, why in result.not_checked.items() if why == reason]

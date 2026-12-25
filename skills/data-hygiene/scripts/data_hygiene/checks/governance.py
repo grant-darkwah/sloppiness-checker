@@ -8,7 +8,6 @@ from collections.abc import Callable, Iterator
 from ..model import Finding, seal_of
 from ..password_finder import secret_places
 from ..project import Project, plain_line_ends
-from ..service_keys import MARKERS
 from .registry import by_file, check
 from .sql import PERSONAL
 
@@ -27,8 +26,6 @@ NOT_TEXT = [
     ".ico", ".jar", ".jpeg", ".jpg", ".joblib", ".mp4", ".orc", ".parquet", ".pdf", ".pickle", ".pkl", ".png", ".pptx",
     ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
 ]  # fmt: skip
-BEGINNINGS = "|".join(re.escape(marker) for markers in MARKERS.values() for marker in markers)
-MAY_BE_SECRET = re.compile(rf"(?i:pass|pw|secret|key|token|identified|app_?id|wort|contrase)|{BEGINNINGS}")
 UNQUOTED = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
@@ -97,11 +94,10 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
     list(secrets_in_files(project))  # so today's are known
     older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and what it was
     for commit, path, text in added_text(log):
-        if MAY_BE_SECRET.search(text):
-            for start, end, kind, _ in secret_places(text, settings_file=path.endswith(SETTINGS)):
-                secret = text[start:end].strip()
-                if (path, secret) not in project.__dict__["_secrets_today"]:
-                    older.setdefault((path, kind), (commit, set()))[1].add(secret)
+        for start, end, kind, _ in secret_places(text, settings_file=path.endswith(SETTINGS)):
+            secret = text[start:end].strip()
+            if (path, secret) not in project.__dict__["_secrets_today"]:
+                older.setdefault((path, kind), (commit, set()))[1].add(secret)
     for (path, kind), (commit, secrets) in older.items():
         more = f", and {len(secrets) - 1} more" if len(secrets) > 1 else ""
         message = f"This looks like a real {kind} in the git history (commit {commit}){more}"
