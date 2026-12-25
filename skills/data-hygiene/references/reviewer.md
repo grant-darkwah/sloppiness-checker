@@ -12,7 +12,7 @@ Judge only from the project's own files. Don't look for past reviews, grades or 
 
 ## 1. Read everything first
 
-Read `how_to_answer` in the review file. Then list the project's files and read all of them, except those with real logins: README, code, SQL, settings, tests, documents, saved results. For big data files, read the first lines. If you can't open a file, such as a slide deck, say so in the note and don't guess what's in it.
+Read `how_to_answer` in the review file. Then list the project's files and read all of them, except those with real logins: README, code, SQL, settings, tests, documents, saved results. For big data files, read the first lines. When a file has personal details, look at the column names and at what kind of values they hold, and don't print whole rows. If you can't open a file, such as a slide deck, say so in the note and don't guess what's in it.
 
 ## 2. Check across files, not only inside them
 
