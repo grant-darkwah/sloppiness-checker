@@ -1,12 +1,16 @@
 """Keep the list of checks, and run them one by one."""
 
+import signal
+import threading
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 
 from ..model import Finding
 from ..project import Project
 from ..redact import redact
 
 Check = Callable[[Project], Iterable[Finding]]
+CHECK_SECONDS = 120
 CHECKS: list[tuple[tuple[str, ...], Check]] = []
 
 
@@ -38,12 +42,32 @@ def run_checks(
         if progress:
             progress(number, len(wanted))
         try:
-            findings.extend(f for f in function(project) if chosen is None or f.rule_id in chosen)
+            with time_limit(CHECK_SECONDS):
+                findings.extend(f for f in function(project) if chosen is None or f.rule_id in chosen)
         except Exception as error:  # noqa: BLE001 - reported to the user as "not checked"
             # The error can quote the line it stopped on, and that line can hold a password.
             reason = redact(f"{type(error).__name__} in {function.__name__}: {error}")
             failed.update(dict.fromkeys(rule_ids, reason))
     return findings, failed
+
+
+@contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """Stop code that takes too long, such as a search on a file made to be slow. Windows has no way to do this."""
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(*_: object) -> None:
+        raise TimeoutError(f"it took more than {seconds:g} seconds")
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def by_file(findings: Iterable[Finding]) -> Iterator[Finding]:

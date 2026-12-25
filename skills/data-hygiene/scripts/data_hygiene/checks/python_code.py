@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from itertools import chain
 
-from ..code_tree import walk
+from ..code_tree import read_code, walk
 from ..model import Finding
 from ..project import Project, SourceFile
 from .registry import by_file, check
@@ -28,12 +28,9 @@ EXPLORING = re.compile(r"(?i)experiment|explor|investigat|notebook|analysis|(?:^
 def parse(file: SourceFile) -> ast.Module | None:
     """Parse once per file. Code that can't be read is reported by unreadable_code."""
     if "_tree" not in file.__dict__:
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                file.__dict__["_tree"] = ast.parse(file.text)
-        except (SyntaxError, ValueError, RecursionError):
-            file.__dict__["_tree"] = None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            file.__dict__["_tree"] = read_code(file.text)
     return file.__dict__["_tree"]
 
 

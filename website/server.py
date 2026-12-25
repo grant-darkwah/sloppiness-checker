@@ -176,7 +176,10 @@ def main() -> int:
         return 2
     address = f"http://localhost:{server.server_address[1]}"
     print(f"The checker is ready at {address}\nPress Ctrl+C to stop it.", flush=True)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # Also when the terminal is closed, so the downloaded copy is always deleted.
+    for ending in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, ending):
+            signal.signal(getattr(signal, ending), signal.default_int_handler)
     if not options.no_browser:
         webbrowser.open(address)
     try:

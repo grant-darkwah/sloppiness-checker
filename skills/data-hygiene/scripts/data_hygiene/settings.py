@@ -1,6 +1,8 @@
 """Read the optional settings file: what to skip, what was supplied, and accepted exceptions."""
 
+import os
 import posixpath
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -8,9 +10,11 @@ from pathlib import Path
 
 from .inputs import InputError, read_text
 from .model import Finding, rules
+from .project import SKIPPED_FOLDERS
 from .wording import one_line
 
 SETTINGS_NAME = ".data-hygiene.toml"
+MAX_SETTINGS_BYTES = 1_000_000
 
 
 class SettingsError(InputError):
@@ -40,7 +44,7 @@ class Settings:
     exclude: tuple[str, ...] = ()
     supplied: tuple[str, ...] = ()
     exemptions: list[Exemption] = field(default_factory=list)
-    ai_review: bool = True  # false when the project's code mustn't be shared with an AI service
+    no_ai: str = ""  # why the code mustn't be shared with an AI service, if a settings file says so
 
 
 def named_places(values: object, name: str) -> tuple[str, ...]:
@@ -87,11 +91,61 @@ def read_exception(entry: object) -> Exemption:
     return Exemption(**{"path": "*", **entry})
 
 
+def is_ordinary(path: Path) -> bool:
+    """A file of a normal size, and not a link. A project could link its settings to anything on this computer."""
+    found = path.lstat()
+    return stat.S_ISREG(found.st_mode) and found.st_size <= MAX_SETTINGS_BYTES
+
+
+def why_no_ai(root: Path) -> str:
+    """Which settings file turns the AI review off: the project's own, or one in a folder around it or inside it.
+
+    `--settings` can't undo this, because somebody could give another file without thinking of the AI.
+    """
+    top = root.resolve()
+    around = next((n for n, folder in enumerate([top, *top.parents]) if (folder / ".git").exists()), 0)
+    places = [top, *top.parents[:around]]
+    for folder, inside, _ in os.walk(top):
+        inside[:] = sorted(name for name in inside if name not in SKIPPED_FOLDERS)
+        places.append(Path(folder))
+    for place in places:
+        found = place / SETTINGS_NAME
+        if (found.exists() or found.is_symlink()) and (why := forbids_ai(found)):
+            return f"{os.path.relpath(found, top)} {why}"
+    return ""
+
+
+def forbids_ai(path: Path) -> str:
+    """When the file can't be read, it's better not to share the code than to share it by mistake."""
+    unreadable = "can't be read, so it counts as ai_review = false"
+    try:
+        if not is_ordinary(path):
+            return unreadable
+        text = path.read_bytes()
+        return "says ai_review = false" if tomllib.loads(text.decode("utf-8-sig")).get("ai_review") is False else ""
+    except OSError:
+        return unreadable
+    except (ValueError, RecursionError):
+        return unreadable if b"ai_review" in text else ""
+
+
 def load_settings(path: Path | None, root: Path) -> Settings:
     """Read the named file, or the project's own one if it has any."""
+    settings = read_settings(path, root)
+    settings.no_ai = why_no_ai(root) or settings.no_ai
+    return settings
+
+
+def read_settings(path: Path | None, root: Path) -> Settings:
     chosen = path or root / SETTINGS_NAME
-    if not path and not chosen.exists():
-        return Settings()
+    if not path:
+        if not chosen.exists() and not chosen.is_symlink():
+            return Settings()
+        if not is_ordinary(chosen):
+            raise SettingsError(
+                f"{chosen} is a link, or too large to be a settings file, so it isn't read. Replace it with an ordinary"
+                " file, or name the one to use with --settings"
+            )
     try:
         content = tomllib.loads(read_text(chosen))
     except (tomllib.TOMLDecodeError, RecursionError) as error:
@@ -109,7 +163,7 @@ def load_settings(path: Path | None, root: Path) -> Settings:
             named_places(content.get("exclude", []), "exclude"),
             named_places(content.get("supplied", []), "supplied"),
             [read_exception(entry) for entry in exceptions],
-            ai_review,
+            "" if ai_review else f"{chosen.name} says ai_review = false",
         )
     except SettingsError as error:
         raise SettingsError(f"{chosen}: {error}") from error

@@ -6,8 +6,13 @@ Sturdier, faster, and ready for automatic checks. The scanner finds the same thi
 
 - **A damaged file no longer ends in a Python error.** Every review, trace, baseline, saved report, brief or settings file that can't be used is refused by name, with the reason. One damaged answer in a review is listed in the report, and the rest still counts. Files saved by Windows Notepad work too.
 - **A missing package or an old Python stops the checker, with the steps to set it up.** Before, it carried on and skipped some checks.
-- **`--fail-on critical` or `--fail-on high`** makes `scan` and `report` exit with 1, so an automatic check can stop a change. A dismissed critical finding that no person has confirmed still fails, and so does a check that broke.
-- **`ai_review = false`** in a project's settings turns the AI review off, for code that mustn't be shared with an AI service.
+- **`--fail-on critical` or `--fail-on high`** makes `scan` and `report` exit with 1, so an automatic check can stop a change. It also fails for a dismissed finding that no person has confirmed, and for anything it couldn't check: an unreadable file, a check that broke, or a git history it couldn't read.
+- **`ai_review = false`** in a project's settings turns the AI review off, for code that mustn't be shared with an AI service. It covers every folder of the repository, and the new command `allowed` says whether an AI may read a project.
+- **One damaged or hostile file can't stop a scan.** A notebook or Python file nested thousands of levels deep used to break the scan or many rules at once. Now it's listed by name, and the rest is checked. A check that takes more than 2 minutes is stopped and listed.
+- **Git problems are no longer easy to miss.** When git can't read a project, the report says so near the top. Two git settings that could hide old passwords from the search are now ignored.
+- **A settings file that's a link is refused,** because it could point to anything on your computer.
+- **Findings that somebody confirmed as harmless** are counted near the top of the report, with that person's name.
+- **The website no longer uses a GitHub login saved in `~/.netrc`,** and deletes its copy when you close the terminal.
 - **`docs/security.md`** says what the checker reads, what it sends, and how it treats a project you don't trust.
 - **About twice as fast.** Projects with about 100 files take 3 to 5 seconds on a laptop that isn't busy, and one with 402 takes about 11. The findings of 29 projects were compared, and all are the same.
 - A place that can't be written to is refused before the scan, not after it.

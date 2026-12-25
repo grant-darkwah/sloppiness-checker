@@ -9,7 +9,7 @@ from .model import CONFIDENCES, PACKS, RISKS, Finding, rules
 from .project import LeftOut
 from .redact import redact
 from .scanner import Dismissal, Result, by_risk
-from .wording import json_text, one_line, plural, prose, safe_code, without_password
+from .wording import json_text, one_line, plural, prose, safe_code, some, without_password
 
 PLACES_SHOWN = 5
 FILES_SHOWN = 10
@@ -114,8 +114,8 @@ def limits(result: Result, *, show_all: bool = False, name: Callable[[str], str]
         if reason == "needs the AI review":
             covers = (
                 "The AI review covers them: ask Claude for a full review"
-                if result.ai_review
-                else "The AI review would cover them, but the project's settings turn it off"
+                if not result.no_ai
+                else "The AI review would cover them, but it's off"
             )
             lines.append(
                 f"{plural(count, 'rule')} that a script can't judge, such as whether the totals add up or a decision"
@@ -144,12 +144,19 @@ def not_counted(result: Result) -> list[str]:
     lines, left_out = [], result.left_out
     if not result.files_judged:
         lines.append("Any problems in the author's own work, because no files were read that count as theirs")
-    waiting, settled = len(result.to_confirm), len(result.dismissed) - len(result.to_confirm)
+    if result.no_ai:
+        lines.append(f"Anything that needs an AI review, because {without_password(result.no_ai)}")
+    confirmed = [item for item in result.dismissed if item.finding.is_grave and item.confirmed_by]
+    waiting = len(result.to_confirm)
+    settled = len(result.dismissed) - waiting - len(confirmed)
     if waiting:
         still = "still needs a person to confirm it" if waiting == 1 else "still need a person to confirm them"
         lines.append(f"{plural(waiting, 'serious finding')} dismissed, which {still}")
     if settled:
         lines.append(f"{plural(settled, 'finding')} dismissed with a reason, listed below")
+    if confirmed:
+        people = some(sorted({item.confirmed_by for item in confirmed}))
+        lines.append(f"{plural(len(confirmed), 'serious finding')} that {people} confirmed as harmless, listed below")
     if result.trial:
         lines.append(f"{plural(len(result.trial), 'finding')} from new checks on trial, listed below")
     if result.known:
@@ -348,6 +355,7 @@ def json_content(result: Result) -> dict:
             "history_not_searched": left_out.history,
         },
         "git_problems": result.git_problems,
+        "ai_review_off_because": without_password(result.no_ai),
     }
 
 

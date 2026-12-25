@@ -19,7 +19,7 @@ Reports are built to keep passwords out, in two ways:
 
 ## Set up
 
-You need Python 3.11 or later (built and tested on 3.14) and Git, on Linux, macOS or WSL.
+You need Python 3.11 or later (built and tested on 3.14) and Git, on Linux, macOS or WSL. You also need access to this private repository, and an SSH key saved in your GitHub account.
 
 1. Get the checker, and go into its folder:
 
@@ -71,10 +71,10 @@ On a laptop, a project with 100 files takes about 5 seconds and one with 400 abo
 
 ## Stop a change with serious problems
 
-In an automatic check, such as a GitHub workflow, add `--fail-on critical`, or `--fail-on high` to include high ones:
+Add `--fail-on critical`, or `--fail-on high` to include high ones. This pushes your project only when nothing critical was found:
 
 ```bash
-.venv/bin/python skills/data-hygiene/scripts/hygiene.py scan "../my-project" --fail-on critical
+.venv/bin/python skills/data-hygiene/scripts/hygiene.py scan "../my-project" --fail-on critical && git -C "../my-project" push
 ```
 
 | Exit code | Means |
@@ -83,27 +83,30 @@ In an automatic check, such as a GitHub workflow, add `--fail-on critical`, or `
 | 1 | It ran, and `--fail-on` fails the project. The last line says why |
 | 2 | It couldn't run. The message says what to fix |
 
-- **It also fails** for a dismissed critical finding or possible password that no person has confirmed, for a check that broke, and when no files were checked.
-- **It doesn't fail** for findings on trial, or for older ones hidden by a `--baseline`. So you can save a baseline first, and stop only new problems.
-- **Download the whole history** if you want old passwords found. GitHub's `actions/checkout` needs `fetch-depth: 0` for that. Otherwise the report says that the older part wasn't searched.
+- **It also fails when something serious could be hidden:** a dismissed finding that no person has confirmed, a file it couldn't read, a check that broke, a git history it couldn't read, or no files at all. If a file can't be read and doesn't matter, name it under `exclude` in the settings.
+- **It doesn't fail** for findings on trial, for older ones hidden by a `--baseline`, or for excluded and supplied files. The report counts all of these near the top.
+- **It doesn't fail when only part of the history was searched,** and the report says so. That happens with a copy that has only the newest commits, a very long history, or a folder inside a repository.
+- **The project's own settings can dismiss a finding, and even say that a person confirmed it.** To check somebody else's change, give your own settings file with `--settings`.
+
+A GitHub workflow can use it in the same way. It first has to download this private repository, which needs a key of its own, and `actions/checkout` needs `fetch-depth: 0` to get the whole history.
 
 ## Get the full review in Claude Code
 
-Open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
-
-The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
-
-Results are saved in `~/data-hygiene-reviews/`.
-
-**Lab marks are optional and experimental.** Ask "how many marks would I lose?" and the report adds an estimate. When the real review comes back, ask Claude to compare the two.
-
-To install the skill, or move it to another version, run this from here with a released version:
+First install the skill, from this folder. Use a released version, as listed in `CHANGELOG.md`:
 
 ```bash
 tools/install.sh v0.7.0
 ```
 
 It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
+
+Then open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
+
+The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
+
+Results are saved in `~/data-hygiene-reviews/`.
+
+**Lab marks are optional and experimental.** Ask "how many marks would I lose?" and the report adds an estimate. When the real review comes back, ask Claude to compare the two.
 
 `trace` checks your project against the lab brief.
 

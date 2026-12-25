@@ -51,7 +51,8 @@ class Result:
     packs: set[str] = field(default_factory=set)
     not_chosen: int = 0
     reviewed: bool = False
-    ai_review: bool = True  # whether the project's settings allow one
+    no_ai: str = ""  # why the AI review is off, if a settings file turns it off
+    git_failed: bool = False
     rejected: list[str] = field(default_factory=list)  # review answers that didn't hold up
     repeated: list[Finding] = field(default_factory=list)  # from the review, on a line where the scanner has that rule
 
@@ -90,7 +91,7 @@ def scan(
     read = {file.path for file in [*project.files, *project.cells]}
     own = [path for path in read if path != SETTINGS_NAME and not project.is_supplied(path)]
     result = Result(project.root, left_out=project.left_out, files_read=len(read), files_judged=len(own))
-    result.ai_review = settings.ai_review
+    result.no_ai = settings.no_ai
     # A whole-file copy already covers every query step repeated inside it.
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
@@ -120,11 +121,12 @@ def scan(
     result.packs = project.packs
     result.not_checked = not_checked(failed, project.packs)
     if not project.has_git:
-        result.not_checked["GIT-01"] = "the project isn't a git repository, so its history can't be read"
+        result.not_checked["GIT-01"] = project.no_git
     if chosen is not None:
         result.not_checked = {rule: why for rule, why in result.not_checked.items() if rule in chosen}
         result.not_chosen = len(set(rules()) - chosen)
     result.git_problems = sorted(set(project.git_problems))
+    result.git_failed = project.git_failed
     return result
 
 

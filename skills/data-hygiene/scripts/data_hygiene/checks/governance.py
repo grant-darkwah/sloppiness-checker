@@ -83,14 +83,14 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
         if not name.endswith((".example", ".sample", ".template")):
             message = "An .env file was committed at some point in the history"
             yield Finding("GOV-01", name, 0, message, "", "certain", seal=versions(project, name))
+    if not project.has_commits:
+        return
     log = project.git_log_with_text(
         "--all", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--cc", "-p", "-U0",
         "--format=commit %h", "--", *(f":(exclude,icase)*{kind}" for kind in [*HISTORY_NOT_SEARCHED, *NOT_TEXT]),
+        most=MAX_HISTORY_BYTES,
     )  # fmt: skip
     project.left_out.history = [*HISTORY_NOT_SEARCHED, "files that aren't text, such as .zip"]
-    if len(log) > MAX_HISTORY_BYTES:
-        log = log[:MAX_HISTORY_BYTES]
-        project.git_problems.append("the history is very long, so only the newest part was searched for secrets")
     list(secrets_in_files(project))  # so today's are known
     older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and what it was
     for commit, path, text in added_text(log):

@@ -17,10 +17,10 @@ from .redact import redact
 from .report import FORMATS, as_markdown, json_content, left_out_lines, risks_in
 from .review import blank_review, combine, load_review
 from .scanner import CHECK_FAILED, Result, load_baseline, save_baseline, scan
-from .settings import Settings, SettingsError, load_settings, named_places
+from .settings import Settings, SettingsError, load_settings, named_places, why_no_ai
 from .tracing import blank_trace, files_not_found, load_trace, read_brief
 from .training import compare, read_review, saved_marks
-from .wording import json_text, one_line, plural, without_password
+from .wording import json_text, one_line, plural, some, without_password
 
 
 class Outcome(NamedTuple):
@@ -73,6 +73,9 @@ def build_parser() -> argparse.ArgumentParser:
     training.add_argument("--grade", type=Path, required=True, help="a report saved with --lab-marks --format json")
     training.add_argument("--output", type=Path, help="write the report to this file instead of the screen")
 
+    asking_first = commands.add_parser("allowed", help="say whether an AI may read this project")
+    asking_first.add_argument("project", type=Path, help="the project folder")
+
     explaining = commands.add_parser("explain", help="show one rule, or list them all")
     explaining.add_argument("rule", nargs="?", help="for example REL-01")
     return parser
@@ -120,8 +123,8 @@ def settings_for(options: argparse.Namespace) -> Settings:
             raise SettingsError(f"{target} is inside the project, which this tool never changes. Choose another place.")
         can_write(target)
     settings = load_settings(options.settings, root)
-    if not settings.ai_review:
-        keep_from_ai(options)
+    if settings.no_ai:
+        keep_from_ai(options, settings.no_ai)
     settings.supplied = (*settings.supplied, *named_places(options.supplied, "supplied"))
     return settings
 
@@ -134,14 +137,14 @@ def can_write(target: Path | None) -> None:
         raise SettingsError(f"{target} can't be written, because the folder {target.parent} doesn't exist")
 
 
-def keep_from_ai(options: argparse.Namespace) -> None:
+def keep_from_ai(options: argparse.Namespace, why: str) -> None:
     """Refuse what would hand the project's code to an AI service, when its settings turn the AI review off."""
-    off = "This project's settings turn the AI review off (ai_review = false)"
+    off = f"The AI review is off for this project, because {why}"
     if options.command in ("checklist", "trace") or getattr(options, "review", None):
-        raise SettingsError(f"{off}, so only 'scan' and a 'report' without --review can be used")
+        raise SettingsError(f"{off}. Only 'scan' and a 'report' without --review can be used")
     if os.environ.get("CLAUDECODE") and not options.output:
         raise SettingsError(
-            f"{off}, and Claude Code started this command, so it would see the lines of code in the report. Add"
+            f"{off}. Claude Code started this command, so it would see the lines of code in the report. Add"
             " --output FILE, and leave that file for a person to open"
         )
 
@@ -151,20 +154,37 @@ def open_project(options: argparse.Namespace, settings: Settings) -> Project:
 
 
 def summary(result: Result) -> str:
-    return f"{len(result.findings)} findings ({result.summary})"
+    waiting = f", and {plural(len(result.to_confirm), 'dismissed finding')} for a person to confirm"
+    return f"{len(result.findings)} findings ({result.summary}){waiting if result.to_confirm else ''}"
+
+
+def allowed(project: Path) -> str:
+    """Whether an AI may read this project. Claude asks this before it opens a file."""
+    if not project.is_dir():
+        raise SettingsError(f"{project} isn't a folder")
+    if why := why_no_ai(project):
+        return (
+            f"No. {why}, so no AI may see this project's code. Don't open, list or search its files. Run only:"
+            " scan PROJECT --format markdown --output FILE, and leave that file unopened."
+        )
+    return "Yes. Nothing in this project turns the AI review off."
 
 
 def why_failing(result: Result, level: str | None) -> str:
-    """The reasons to stop an automatic check, or nothing. What wasn't checked can't pass."""
+    """The reasons to stop an automatic check, or nothing. What couldn't be checked doesn't pass either."""
     if not level:
         return ""
     serious = RISKS[: RISKS.index(level) + 1]
     broken = sum(why.startswith(CHECK_FAILED) for why in result.not_checked.values())
     reasons = [f"{plural(result.count(risk), f'{risk} finding')}" for risk in serious if result.count(risk)]
-    if waiting := len(result.to_confirm):
+    if waiting := sum(item.finding.effective_risk in serious for item in result.to_confirm):
         reasons.append(f"{plural(waiting, 'dismissed finding')} that a person still has to confirm")
     if broken:
         reasons.append(f"{plural(broken, 'rule')} whose check broke")
+    if unknown := [without_password(path) for path in result.left_out.unknown]:
+        reasons.append(f"{plural(len(unknown), 'file')} that couldn't be read ({some(unknown)})")
+    if result.git_failed:
+        reasons.append(f"git couldn't be read ({'; '.join(result.git_problems)})")
     if not result.files_judged:
         reasons.append("no files were checked")
     return ", ".join(reasons)
@@ -244,6 +264,9 @@ def main(arguments: list[str] | None = None) -> int:
         if options.command == "explain":
             print(explain(options.rule))
             return 0
+        if options.command == "allowed":
+            print(one_line(redact(allowed(options.project))))
+            return 0
         outcome = COMMANDS[options.command](options)
         if options.output:
             options.output.write_text(outcome.text, encoding="utf-8")
@@ -261,6 +284,7 @@ def main(arguments: list[str] | None = None) -> int:
         place = " > ".join(f"{Path(call.filename).name}:{call.lineno}" for call in calls)
         return stop(f"the checker itself broke ({type(error).__name__} at {place}). This isn't a fault in your project")
     if outcome.failing:
+        sys.stdout.flush()  # so the reason comes last in a log that holds both
         print(f"hygiene: failed by --fail-on {options.fail_on}: {outcome.failing}", file=sys.stderr)
         return 1
     return 0

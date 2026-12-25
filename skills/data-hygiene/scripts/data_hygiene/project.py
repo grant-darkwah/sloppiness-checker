@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -29,6 +30,14 @@ TEXT_SUFFIXES = {
     ".tf", ".tfvars", ".xml", ".html", ".css", ".js", ".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pq", ".dax", "",
 }  # fmt: skip
 POWER_BI_SUFFIXES = {".tmdl", ".bim", ".pbip", ".pbir", ".pbism", ".pbix", ".pbit"}
+# Reasons for not reading a file that say what it is. After any other reason, it could hold anything.
+A_LINK = "a link, which is never followed"
+NOT_TEXT = ("it isn't text", "it isn't UTF-8 text")
+NO_YAML = "its YAML can't be read"  # its text is still searched
+KNOWN_NOT_READ = (
+    A_LINK, NO_YAML, "a link to something that doesn't exist", "a link to a folder, or a repository of its own",
+    "git tracks it, but it's missing from the folder", "it isn't an ordinary file",
+)  # fmt: skip
 WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 
 
@@ -53,6 +62,16 @@ class LeftOut:
     ignored: list[str] = field(default_factory=list)  # by git, so not part of what it would share
     unparsed: list[str] = field(default_factory=list)  # places with SQL the parser can't read
     history: list[str] = field(default_factory=list)  # kinds of file whose git history wasn't searched
+
+    @property
+    def unknown(self) -> list[str]:
+        """Files of the author's own that couldn't be read, so nobody knows what they hold."""
+        # A file such as .DS_Store, with no ending and no text in it, is a program's own.
+        return sorted(
+            path for path, why in self.unread.items()
+            if why not in KNOWN_NOT_READ and path not in self.supplied_files
+            and (Path(path).suffix or why not in NOT_TEXT)
+        )  # fmt: skip
 
     @property
     def excluded_files(self) -> set[str]:
@@ -147,6 +166,7 @@ class Project:
     cells: list[SourceFile] = field(default_factory=list)
     left_out: LeftOut = field(default_factory=LeftOut)
     git_problems: list[str] = field(default_factory=list)
+    git_failed: bool = False  # git couldn't be used, so nobody knows what the history holds
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
@@ -168,18 +188,35 @@ class Project:
 
     @cached_property
     def has_git(self) -> bool:
-        """Only treat the folder as a repository when it is the top of one."""
-        top = self.git("rev-parse", "--show-toplevel")
-        if not (self.root / ".git").exists():
-            self.git_problems.clear()  # not a repository, so there was nothing to read
-        return bool(top) and Path(top.strip()).resolve() == self.root
+        return not self.no_git
+
+    @cached_property
+    def has_commits(self) -> bool:
+        return bool(self.git("rev-list", "--all", "--max-count=1"))
+
+    @cached_property
+    def no_git(self) -> str:
+        """Why the git history isn't read. Only the top folder of a repository has one that's all its own."""
+        top = self.git("rev-parse", "--show-toplevel").strip()
+        if top and Path(top).resolve() == self.root:
+            return ""
+        if (self.root / ".git").exists():
+            self.git_failed = True
+            if top:
+                self.git_problems.append("this repository's settings say that its files are in another folder")
+            return "git can't read this project, so its history wasn't searched"
+        self.git_failed = False
+        self.git_problems.clear()  # there was nothing to read
+        if top:
+            return "this folder is only part of a git repository, so its history wasn't read. Check the whole one"
+        return "the project isn't a git repository, so its history can't be read"
 
     def git_files(self, *options: str) -> list[str]:
         """Paths that git lists. A name that isn't valid text is kept exact, so its file can still be opened."""
         return [path for path in self.git("ls-files", "-z", *options, errors="surrogateescape").split("\0") if path]
 
-    def git_log_with_text(self, *arguments: str) -> str:
-        """The git history with every text file's lines, whatever the project's own attributes say.
+    def git_log_with_text(self, *arguments: str, most: int) -> str:
+        """The git history with every text file's lines, whatever the project's own attributes say, newest first.
 
         A line in .gitattributes can mark code as binary, which would hide it. So git is given an empty folder to read
         attributes from. Where that isn't possible, every file is shown as text, which is slow for large binary ones.
@@ -187,37 +224,65 @@ class Project:
         version = tuple(int(number) for number in re.findall(r"\d+", self.git("version"))[:2])
         inside = self.root / self.git("rev-parse", "--git-path", "info/attributes").strip()
         if version < EMPTY_ATTRIBUTES_SINCE or (inside.is_file() and inside.stat().st_size):
-            return self.git("log", "--text", *arguments, errors="surrogateescape")
+            return self.git("log", "--text", *arguments, errors="surrogateescape", most=most)
         empty = self.git("hash-object", "-t", "tree", os.devnull).strip()
-        return self.git("log", *arguments, errors="surrogateescape", attributes=empty)
+        return self.git("log", *arguments, errors="surrogateescape", attributes=empty, most=most)
 
-    def git(self, *arguments: str, errors: str = "replace", attributes: str = "") -> str:
-        """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found"."""
+    def git(self, *arguments: str, errors: str = "replace", attributes: str = "", most: int = 0) -> str:
+        """Run a read-only git command. A failure is noted, so it isn't mistaken for "nothing found".
+
+        With `most`, only that many bytes are read, because a long history could fill the computer's memory.
+        """
         # A repository's own settings can name programs for git to start, so those settings are turned off.
         settings = (
             "core.fsmonitor=false", "core.quotepath=false", "log.showSignature=false",
-            "log.showRoot=true",
+            "log.showRoot=true", "core.bigFileThreshold=512m",
             f"core.attributesFile={os.devnull}",
         )  # fmt: skip
         command = ["git", *(part for setting in settings for part in ("-c", setting)), *arguments]
         environment = {
             **os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
-            "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
         }  # fmt: skip
         if attributes:
             environment["GIT_ATTR_SOURCE"] = attributes
         try:
+            if most:
+                return self._first_part(command, environment, most).decode("utf-8", errors)
             result = subprocess.run(
                 command, cwd=self.root, env=environment, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
             )  # fmt: skip
         except (OSError, subprocess.TimeoutExpired) as error:
-            self.git_problems.append(f"git {arguments[0]}: {type(error).__name__}")
+            why = f"git {arguments[0]}: {type(error).__name__}"
+            self.git_problems.append("git isn't installed" if isinstance(error, FileNotFoundError) else why)
+            self.git_failed = True
             return ""
         if result.returncode != 0:
             self.git_problems.append(f"git {arguments[0]} stopped with an error")
+            self.git_failed = True
             return ""
         return result.stdout.decode("utf-8", errors)
+
+    def _first_part(self, command: list[str], environment: dict[str, str], most: int) -> bytes:
+        """What git writes, up to a size and a time. Whatever is missing is noted."""
+        with subprocess.Popen(
+            command, cwd=self.root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as process:  # fmt: skip
+            slow = threading.Timer(GIT_TIMEOUT_SECONDS, process.kill)
+            slow.start()
+            try:
+                written = process.stdout.read(most + 1)
+                if len(written) > most:
+                    process.kill()
+            finally:
+                slow.cancel()
+        if len(written) > most or process.returncode < 0:
+            self.git_problems.append("the history is very long, so only the newest part was searched for secrets")
+        elif process.returncode != 0:
+            self.git_problems.append("git log stopped with an error")
+            self.git_failed = True
+        return written[:most]
 
     def _list_paths(self) -> list[str]:
         if self.has_git:
@@ -284,7 +349,7 @@ class Project:
             return
         # A link could lead outside the project, so it is listed but never followed.
         if full.is_symlink() or not full.resolve().is_relative_to(self.root):
-            self.left_out.unread[path] = "a link, which is never followed"
+            self.left_out.unread[path] = A_LINK
             return
         try:
             if full.stat().st_size > MAX_TEXT_BYTES:
@@ -292,10 +357,10 @@ class Project:
                 return
             text = plain_line_ends(full.read_bytes().decode("utf-8-sig"))
         except (OSError, UnicodeDecodeError) as error:
-            self.left_out.unread[path] = "it can't be opened" if isinstance(error, OSError) else "it isn't UTF-8 text"
+            self.left_out.unread[path] = "it can't be opened" if isinstance(error, OSError) else NOT_TEXT[1]
             return
         if "\0" in text:
-            self.left_out.unread[path] = "it isn't text"
+            self.left_out.unread[path] = NOT_TEXT[0]
             return
         if suffix == ".ipynb":
             self._read_notebook(path, text)
@@ -315,7 +380,7 @@ class Project:
                 whole, source = source, re.sub(r"(?m)^\s*[%!].*$", "", source)
                 outputs = "\n".join(strings_in(cell.get("outputs", [])))
                 self.cells.append(SourceFile(path, source, cell=number, outputs=outputs, whole=whole))
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, MemoryError):
             self.left_out.unread[path] = "the notebook is damaged"
 
     @cached_property

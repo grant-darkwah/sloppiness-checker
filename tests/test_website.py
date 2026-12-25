@@ -71,8 +71,10 @@ class Links(unittest.TestCase):
                 read_request({**good, **change})
 
     def test_saved_logins_are_not_passed_on(self):
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "x", "GITHUB_TOKEN": "x", "GIT_CONFIG_COUNT": "1", "SSH_AUTH_SOCK": "x"}):
-            self.assertFalse(set(clean_environment()) & {"GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK"})
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "x", "GITHUB_TOKEN": "x", "GIT_CONFIG_COUNT": "1", "SSH_AUTH_SOCK": "x", "HOME": "/home/me"}):
+            given = clean_environment(Path("/tmp/empty"))
+        self.assertFalse(set(given) & {"GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK"})
+        self.assertEqual(given["HOME"], "/tmp/empty")  # git reads ~/.netrc, which can hold a login
 
     def test_every_scanner_rule_can_be_chosen(self):
         shown = [rule["id"] for group in available_checks() for rule in group["rules"]]

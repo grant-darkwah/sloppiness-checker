@@ -11,13 +11,14 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT, project, run
+from helpers import ROOT, git, project, run
 
 from data_hygiene import needs, scanner
 from data_hygiene.checks import registry
 
 PROJECT = {"load.py": "import requests\nrequests.get(url)\n", "README.md": "# Orders\n\nLoads the orders.\n"}
 REAL_REVIEW = "Documentation & completeness\nSloppiness Level 1\n-0.36 pts\nREADME.md:1 — too short\n"
+START = ROOT / "skills/data-hygiene/scripts/hygiene.py"
 ODD_VALUES = (None, 5, "x", [], {}, [5], [None], [[]], True)
 
 
@@ -177,7 +178,7 @@ class Promises(unittest.TestCase):
                     self.assertNotIn(node.module.split(".")[0], network, path)
                 elif isinstance(node, ast.Call) and ast.unparse(node.func).startswith(("subprocess.", "os.system", "os.exec")):
                     starts.append(path.name)
-        self.assertEqual(starts, ["project.py"])  # the one that starts git
+        self.assertEqual(set(starts), {"project.py"})  # it starts git, and nothing else
 
     def test_a_project_cannot_hide_behind_its_settings_when_you_give_yours(self):
         with project({"a.py": FailOn.high, ".data-hygiene.toml": 'exclude = ["a.py"]\n'}) as folder:
@@ -195,9 +196,8 @@ class MissingPackages(unittest.TestCase):
         self.assertEqual(needs.problem((3, 12), lambda name: name != "yaml").split(",")[0], "PyYAML")
 
     def test_it_stops_with_the_steps_to_set_it_up(self):
-        start = ROOT / "skills/data-hygiene/scripts/hygiene.py"
         # -S leaves out installed packages, as in a Python that was never set up.
-        done = subprocess.run([sys.executable, "-S", start, "scan", "."], capture_output=True, text=True, check=False)
+        done = subprocess.run([sys.executable, "-S", START, "scan", "."], capture_output=True, text=True, check=False)
         self.assertEqual((done.returncode, done.stdout), (2, ""))
         self.assertIn("needs sqlglot and PyYAML", done.stderr)
         self.assertIn(f'-m pip install -r "{ROOT}/requirements.txt"', done.stderr)
@@ -253,6 +253,124 @@ class FailOn(unittest.TestCase):
         with project({}) as folder:
             self.assertIn("no files were checked", run("scan", folder, "--fail-on", "critical")[2])
 
+    def test_a_file_that_cannot_be_read_fails_unless_it_is_left_out(self):
+        for name, data in {"load.py": self.high.encode("utf-16"), "deep.ipynb": b'{"cells": ' + b"[" * 100_000, "big.sql": b"-" * 2_000_001}.items():
+            with project({"a.py": "x = 1\n"}) as folder:
+                (folder / name).write_bytes(data)
+                code, _, errors = run("scan", folder, "--fail-on", "critical")
+                self.assertEqual(code, 1, name)
+                self.assertIn(f"1 file that couldn't be read ({name})", errors)
+                (folder / ".data-hygiene.toml").write_text(f'exclude = ["{name}"]\n', encoding="utf-8")
+                self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0, name)
+
+    def test_git_that_cannot_be_used_fails(self):
+        with project({"a.py": "x = 1\n"}, commits=["feat: add"]) as folder:
+            self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0)
+            with mock.patch.dict(os.environ, {"PATH": "/nowhere"}):
+                code, output, errors = run("scan", folder, "--fail-on", "critical")
+            self.assertEqual(code, 1)
+            self.assertIn("git isn't installed", errors)
+            self.assertIn("Part of the git history or file list: git isn't installed", output[:400])
+            with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_GLOBAL": os.devnull}):
+                self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 1)
+            git(folder, "config", "core.worktree", str(folder.parent))
+            self.assertIn("its files are in another folder", run("scan", folder, "--fail-on", "critical")[2])
+
+    def test_a_folder_without_its_own_history_passes_and_says_so(self):
+        with project({"etl/a.py": "x = 1\n"}, commits=["feat: add"]) as folder:
+            code, output, _ = run("scan", folder / "etl", "--fail-on", "critical")
+            self.assertEqual(code, 0)
+            self.assertIn("only part of a git repository", output)
+        with project({"a.py": "x = 1\n"}) as folder:
+            git(folder, "init", "-q")  # and nothing committed yet
+            self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0)
+
+    def test_a_possible_password_in_a_test_counts_as_high_when_dismissed_too(self):
+        files = {"tests/test_a.py": f"{self.secret}\n\ndef test_a():\n    assert DB_PASSWORD\n"}
+        with project(files) as folder:
+            self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0)
+            exception = '[[exceptions]]\nrule = "GOV-01"\nreason = "Made up"\n'
+            (folder / ".data-hygiene.toml").write_text(exception, encoding="utf-8")
+            self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 0)
+            self.assertEqual(run("scan", folder, "--fail-on", "high")[0], 1)
+
+    def test_the_reason_comes_last_in_a_log(self):
+        with project({"a.py": self.high}) as folder:
+            command = [sys.executable, START, "scan", folder, "--fail-on", "high"]
+            log = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False).stdout
+        self.assertIn("failed by --fail-on high", log.strip().splitlines()[-1])
+
+
+class HostileProjects(unittest.TestCase):
+    def test_a_file_nested_too_deeply_affects_only_itself(self):
+        files = {
+            "deep.ipynb": '{"cells": ' + "[" * 100_000, "minus.py": "x = " + "-" * 20_000 + "1\n",
+            "chain.py": "x = a" + ".b()" * 1_000 + "\n", "load.py": FailOn.high,
+        }  # fmt: skip
+        with project(files) as folder:
+            found = json.loads(run("scan", folder, "--format", "json")[1])
+        self.assertEqual(found["left_out"]["unread"], {"deep.ipynb": "the notebook is damaged"})
+        self.assertFalse([why for why in found["not_checked"].values() if "failed" in why])
+        self.assertIn("load.py", {entry["path"] for entry in found["findings"] if entry["rule"] == "REL-14"})
+        unreadable = {entry["path"] for entry in found["findings"] if "Python can't read this file" in entry["message"]}
+        self.assertEqual(unreadable, {"minus.py", "chain.py"})
+
+    def test_a_long_chain_of_calls_is_still_read(self):
+        columns = "".join(f'.withColumn("c{number}", f(x))' for number in range(120))
+        with project({"load.py": f"import requests\ntable = spark.read{columns}\nrequests.get(url)\n"}) as folder:
+            found = json.loads(run("scan", folder, "--format", "json")[1])
+        self.assertIn("REL-14", {entry["rule"] for entry in found["findings"]})
+        self.assertFalse([why for why in found["not_checked"].values() if "failed" in why])
+
+    def test_a_check_that_never_ends_is_stopped_and_listed(self):
+        def endless(_):
+            while True:
+                pass
+
+        only = mock.patch.multiple(registry, CHECK_SECONDS=0.2, CHECKS=[(("REL-14",), endless)])
+        with project({"a.py": "x = 1\n"}) as folder, only:
+            found = json.loads(run("scan", folder, "--format", "json")[1])
+        self.assertIn("it took more than 0.2 seconds", found["not_checked"]["REL-14"])
+
+    def test_links_that_never_close_are_not_slow(self):
+        text = "# A\n\n" + "[a](" * 50_000 + "\n" + "[" * 50_000 + "\n"
+        with project({"README.md": text}) as folder, mock.patch.object(registry, "CHECK_SECONDS", 30):
+            found = json.loads(run("scan", folder, "--format", "json")[1])
+        self.assertFalse([why for why in found["not_checked"].values() if "failed" in why])
+
+    def test_a_settings_file_that_is_a_link_is_refused(self):
+        with tempfile.TemporaryDirectory() as other, project({"a.py": "x = 1\n"}) as folder:
+            Path(other, "mine.toml").write_text('exclude = ["a.py"]\n', encoding="utf-8")
+            for target in (Path(other, "mine.toml"), Path("/dev/zero"), Path(other, "missing")):
+                (folder / ".data-hygiene.toml").unlink(missing_ok=True)
+                (folder / ".data-hygiene.toml").symlink_to(target)
+                code, _, errors = run("scan", folder)
+                self.assertEqual(code, 2, target)
+                self.assertIn("isn't read", errors)
+
+    def test_git_settings_cannot_hide_an_old_password(self):
+        with project({"a.py": FailOn.secret}, commits=["feat: add"]) as folder:
+            (folder / "a.py").write_text("x = 1\n", encoding="utf-8")
+            git(folder, "commit", "-qam", "fix: read it from .env")
+            newest = subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True, check=True).stdout
+            git(folder, "config", "core.bigFileThreshold", "1")
+            (folder / ".git/info").mkdir(exist_ok=True)
+            (folder / ".git/info/grafts").write_text(newest, encoding="utf-8")
+            output = run("scan", folder)[1]
+        self.assertIn("in the git history", output)
+
+    def test_a_confirmation_is_shown_near_the_top_with_the_name(self):
+        exception = '[[exceptions]]\nrule = "GOV-01"\nreason = "Not real"\nid = "{}"\nconfirmed_by = "{}"\n'
+        with project({"a.py": FailOn.secret}) as folder:
+            mark = json.loads(run("scan", folder, "--format", "json")[1])["findings"][0]["id"]
+            settings = folder / ".data-hygiene.toml"
+            settings.write_text(exception.format(mark, "Sam"), encoding="utf-8")
+            self.assertIn("1 serious finding that Sam confirmed as harmless", run("scan", folder)[1][:300])
+            settings.write_text(exception.format(mark, "\u3164"), encoding="utf-8")
+            code, _, errors = run("scan", folder)
+        self.assertEqual(code, 2)
+        self.assertIn("without a name", errors)
+
 
 class WithoutAnAI(unittest.TestCase):
     """ai_review = false is for code that mustn't be shared with an AI service."""
@@ -268,10 +386,10 @@ class WithoutAnAI(unittest.TestCase):
             for command in (("checklist",), ("report", "--review", "a.json"), ("trace", "--brief", "a.md")):
                 code, output, errors = run(command[0], folder, *command[1:])
                 self.assertEqual((code, output), (2, ""), command)
-                self.assertIn("turn the AI review off", errors)
+                self.assertIn("The AI review is off for this project", errors)
             code, output, _ = run("scan", folder)
         self.assertEqual(code, 0)
-        self.assertIn("the project's settings turn it off", output)
+        self.assertIn("Anything that needs an AI review, because .data-hygiene.toml says", output[:300])
         self.assertNotIn("ask Claude", output)
 
     def test_claude_code_is_not_shown_the_report(self):
@@ -287,8 +405,33 @@ class WithoutAnAI(unittest.TestCase):
             self.assertNotIn("load.py", output)
             self.assertIn("load.py", report.read_text(encoding="utf-8"))
 
+    def test_it_covers_the_folders_inside_and_around(self):
+        os.environ["CLAUDECODE"] = "1"
+        files = {"etl/load.py": "x = 1\n", "README.md": "# Orders\n", ".data-hygiene.toml": "ai_review = false\n"}
+        with project(files, commits=["feat: add"]) as folder:
+            for command in ("scan", "checklist"):
+                self.assertEqual(run(command, folder / "etl")[0], 2, command)
+            self.assertIn("No. ../.data-hygiene.toml says ai_review = false", run("allowed", folder / "etl")[1])
+        with project({"load.py": "x = 1\n", "etl/.data-hygiene.toml": "ai_review = false\n"}) as folder:
+            self.assertEqual(run("checklist", folder)[0], 2)
+            self.assertIn("No. etl/.data-hygiene.toml says", run("allowed", folder)[1])
+
+    def test_other_settings_cannot_undo_it(self):
+        with project(self.files) as folder:
+            self.assertEqual(run("checklist", folder, "--settings", os.devnull)[0], 2)
+        with project({"a.py": "x = 1\n", "etl/.data-hygiene.toml": "ai_review = false\nexclude = [\n"}) as folder:
+            self.assertIn("No. etl/.data-hygiene.toml can't be read", run("allowed", folder)[1])
+
+    def test_a_person_still_hears_what_needs_confirming(self):
+        exception = '[[exceptions]]\nrule = "GOV-01"\nreason = "Not real"\n'
+        files = {"a.py": FailOn.secret, ".data-hygiene.toml": f"ai_review = false\n{exception}"}
+        with project(files) as folder, tempfile.TemporaryDirectory() as other:
+            said = run("scan", folder, "--output", Path(other, "a.md"))[1]
+        self.assertIn("1 dismissed finding for a person to confirm", said)
+
     def test_other_projects_are_not_affected(self):
         with project(PROJECT) as folder:
+            self.assertIn("Yes.", run("allowed", folder)[1])
             os.environ["CLAUDECODE"] = "1"
             self.assertEqual(run("scan", folder)[0], 0)
             self.assertEqual(run("checklist", folder)[0], 0)
