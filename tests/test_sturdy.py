@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT, commit, git, project, run
+from helpers import GIT_SETTINGS, ROOT, commit, git, project, run
 
 from data_hygiene import needs, scanner, settings
 from data_hygiene.checks import registry
@@ -430,7 +430,8 @@ class FailOn(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("git isn't installed", errors)
             self.assertIn("Part of the git history or file list: git isn't installed", output[:400])
-            with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_GLOBAL": os.devnull}):
+            # Without this computer's own settings, because GitHub's machines trust folders of every owner.
+            with mock.patch.dict(os.environ, {**GIT_SETTINGS, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
                 self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 1)
             git(folder, "config", "core.worktree", str(folder.parent))
             self.assertIn("its files are in another folder", run("scan", folder, "--fail-on", "critical")[2])
