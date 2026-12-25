@@ -8,7 +8,6 @@ from collections.abc import Callable, Iterator
 from ..model import Finding, seal_of
 from ..password_finder import secret_places
 from ..project import Project, plain_line_ends
-from ..service_keys import MARKERS
 from .registry import by_file, check
 from .sql import PERSONAL
 
@@ -27,8 +26,6 @@ NOT_TEXT = [
     ".ico", ".jar", ".jpeg", ".jpg", ".joblib", ".mp4", ".orc", ".parquet", ".pdf", ".pickle", ".pkl", ".png", ".pptx",
     ".pyc", ".so", ".sqlite", ".tar", ".ttf", ".whl", ".woff", ".woff2", ".xlsx", ".xz", ".zip",
 ]  # fmt: skip
-BEGINNINGS = "|".join(re.escape(marker) for markers in MARKERS.values() for marker in markers)
-MAY_BE_SECRET = re.compile(rf"(?i:pass|pw|secret|key|token|identified|app_?id|wort|contrase)|{BEGINNINGS}")
 UNQUOTED = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 LOCAL = r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal"
 
@@ -86,22 +83,21 @@ def secrets_in_history(project: Project) -> Iterator[Finding]:
         if not name.endswith((".example", ".sample", ".template")):
             message = "An .env file was committed at some point in the history"
             yield Finding("GOV-01", name, 0, message, "", "certain", seal=versions(project, name))
+    if not project.has_commits:
+        return
     log = project.git_log_with_text(
         "--all", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--cc", "-p", "-U0",
         "--format=commit %h", "--", *(f":(exclude,icase)*{kind}" for kind in [*HISTORY_NOT_SEARCHED, *NOT_TEXT]),
+        most=MAX_HISTORY_BYTES,
     )  # fmt: skip
     project.left_out.history = [*HISTORY_NOT_SEARCHED, "files that aren't text, such as .zip"]
-    if len(log) > MAX_HISTORY_BYTES:
-        log = log[:MAX_HISTORY_BYTES]
-        project.git_problems.append("the history is very long, so only the newest part was searched for secrets")
     list(secrets_in_files(project))  # so today's are known
     older: dict[tuple[str, str], tuple[str, set[str]]] = {}  # for each file and kind: the newest commit, and what it was
     for commit, path, text in added_text(log):
-        if MAY_BE_SECRET.search(text):
-            for start, end, kind, _ in secret_places(text, settings_file=path.endswith(SETTINGS)):
-                secret = text[start:end].strip()
-                if (path, secret) not in project.__dict__["_secrets_today"]:
-                    older.setdefault((path, kind), (commit, set()))[1].add(secret)
+        for start, end, kind, _ in secret_places(text, settings_file=path.endswith(SETTINGS)):
+            secret = text[start:end].strip()
+            if (path, secret) not in project.__dict__["_secrets_today"]:
+                older.setdefault((path, kind), (commit, set()))[1].add(secret)
     for (path, kind), (commit, secrets) in older.items():
         more = f", and {len(secrets) - 1} more" if len(secrets) > 1 else ""
         message = f"This looks like a real {kind} in the git history (commit {commit}){more}"

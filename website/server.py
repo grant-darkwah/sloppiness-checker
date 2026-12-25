@@ -13,6 +13,10 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/data-hygiene/scripts"))
 
+from data_hygiene import needs  # noqa: E402 - needs the path above
+
+needs.stop_if_missing()
+
 from data_hygiene.checks import covered_rules  # noqa: E402 - needs the path above
 from data_hygiene.model import CATEGORIES, rules  # noqa: E402
 from data_hygiene.settings import SettingsError, named_places  # noqa: E402
@@ -172,7 +176,10 @@ def main() -> int:
         return 2
     address = f"http://localhost:{server.server_address[1]}"
     print(f"The checker is ready at {address}\nPress Ctrl+C to stop it.", flush=True)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # Also when the terminal is closed, so the downloaded copy is always deleted.
+    for ending in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, ending):
+            signal.signal(getattr(signal, ending), signal.default_int_handler)
     if not options.no_browser:
         webbrowser.open(address)
     try:

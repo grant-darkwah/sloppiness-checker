@@ -44,6 +44,8 @@ def is_template(file: SourceFile) -> bool:
 @check("READ-01")
 def conflict_markers(project: Project) -> Iterator[Finding]:
     for file in project.files:
+        if "<<<<<<< " not in file.text:
+            continue
         starts = [n for n, line in enumerate(file.lines, 1) if re.match(r"<{7} \S", line)]
         if starts and re.search(r"(?m)^>{7} \S", file.text):
             yield Finding(

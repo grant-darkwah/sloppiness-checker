@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Start the checker from any folder, with the Python that has its packages.
+# Without that one, hygiene.py says how to set it up, or uses python3 if it has the packages too.
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 python="$here/../../../.venv/bin/python"
-if [[ ! -x "$python" ]]; then
-  python=python3
-  echo "The checker's own .venv is missing, so some checks may be skipped. See its README to set it up." >&2
+[[ -x "$python" ]] || python=python3
+if ! command -v "$python" >/dev/null; then
+  echo "hygiene: Python isn't installed. Install version 3.11 or later, then follow the set-up steps in the README." >&2
+  exit 2
 fi
 exec "$python" "$here/hygiene.py" "$@"

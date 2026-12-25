@@ -6,7 +6,9 @@ Checks data engineering projects for sloppiness and production risks, and lists 
 
 - **The scanner:** nothing. It runs on this computer and has no network access of its own.
 - **The website:** it contacts GitHub, only to download the project you name. It runs the scanner, not the AI review.
-- **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. Use the scanner alone if you aren't allowed to share the code.
+- **The full review in Claude Code:** Claude reads your project's files, so their contents go to Anthropic. If you aren't allowed to share the code, use the scanner alone, and put `ai_review = false` in the project's `.data-hygiene.toml`.
+
+`docs/security.md` has the details, and how the checker treats a project you don't trust.
 
 Reports are built to keep passwords out, in two ways:
 
@@ -17,12 +19,29 @@ Reports are built to keep passwords out, in two ways:
 
 ## Set up
 
-You need Python 3.11 or later (built and tested on 3.14) and Git.
+You need Python 3.11 or later (built and tested on 3.14) and Git, on Linux, macOS or WSL. You also need access to this private repository, and an SSH key saved in your GitHub account.
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-```
+1. Get the checker, and go into its folder:
+
+   ```bash
+   git clone git@github.com:grant-darkwah/sloppiness-checker.git
+   cd sloppiness-checker
+   ```
+
+2. Install the two packages it needs, in a folder of their own:
+
+   ```bash
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r requirements.txt
+   ```
+
+3. Check that it works. This prints its version:
+
+   ```bash
+   .venv/bin/python skills/data-hygiene/scripts/hygiene.py --version
+   ```
+
+On Ubuntu or Debian, step 2 may ask you to install `python3-venv` first. If something is missing later, the checker stops and shows these steps again.
 
 ## Use the website
 
@@ -32,7 +51,7 @@ python3 -m venv .venv
 
 Your browser opens http://localhost:8765. Paste a public GitHub link, choose what to check, and read the problems with their suggested fixes. Press Ctrl+C in the terminal to stop it.
 
-- It works only on this computer, and only on Linux, macOS or WSL.
+- It works only on this computer.
 - It can't read private projects. Check those from the command line, as below.
 - It checks what's on GitHub, so push your latest work first.
 - The downloaded copy is deleted after each check. Results are forgotten when you stop the website, so download any report you want to keep.
@@ -48,23 +67,46 @@ From this folder:
 
 Use `--supplied` for anything the lab gave you, so it isn't judged as your work. `skills/data-hygiene/SKILL.md` lists the other options.
 
+On a laptop, a project with 100 files takes about 5 seconds and one with 400 about 15. A busy or hot laptop can take three times as long, and so can a long git history or very large SQL files.
+
+## Stop a change with serious problems
+
+Add `--fail-on critical`, or `--fail-on high` to include high ones. This pushes your project only when nothing critical was found:
+
+```bash
+.venv/bin/python skills/data-hygiene/scripts/hygiene.py scan "../my-project" --fail-on critical && git -C "../my-project" push
+```
+
+| Exit code | Means |
+|---|---|
+| 0 | It ran, and nothing was serious enough to fail. Without `--fail-on`, it's 0 whatever it found |
+| 1 | It ran, and `--fail-on` fails the project. The last line says why |
+| 2 | It couldn't run. The message says what to fix |
+
+- **It also fails when something serious could be hidden:** a dismissed finding that no person has confirmed, a file it couldn't read, a check that broke, a git history it couldn't read, or no files at all. If a file can't be read and doesn't matter, name it under `exclude` in the settings.
+- **It doesn't fail** for findings on trial, for older ones hidden by a `--baseline`, or for excluded and supplied files. The report counts all of these near the top.
+- **It doesn't fail when only part of the history was searched,** and the report says so. That happens with a copy that has only the newest commits, a very long history, or a folder inside a repository.
+- **The project's own settings can dismiss a finding, and even say that a person confirmed it.** To check somebody else's change, give your own settings file with `--settings`.
+
+A GitHub workflow can use it in the same way. It first has to download this private repository, which needs a key of its own, and `actions/checkout` needs `fetch-depth: 0` to get the whole history.
+
 ## Get the full review in Claude Code
 
-Open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
+First install the skill, from this folder. Use a released version, as listed in `CHANGELOG.md`:
+
+```bash
+tools/install.sh v0.7.0
+```
+
+It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
+
+Then open your lab folder in Claude Code and type `/data-hygiene`, or ask "is this ready to submit?". Type `/data-hygiene quick` for the scan alone.
 
 The full review runs the scanner, then has a fresh AI reviewer read the whole project and quote what it finds. Quotes that aren't in your files are dropped. You get the problems in risk order and a fix for each. Nothing is changed unless you agree. This works on private projects too, because it reads the folder on your computer.
 
 Results are saved in `~/data-hygiene-reviews/`.
 
 **Lab marks are optional and experimental.** Ask "how many marks would I lose?" and the report adds an estimate. When the real review comes back, ask Claude to compare the two.
-
-To install the skill, or move it to another version, run this from here with a released version:
-
-```bash
-tools/install.sh v0.6.0
-```
-
-It puts each version in its own folder in `~/.local/share/data-hygiene-versions`, with its own packages, and links Claude Code to it once it works. Changes made here don't reach the installed skill until you run it again. To go back, run it with the older version.
 
 `trace` checks your project against the lab brief.
 
@@ -92,7 +134,7 @@ A project's own settings can leave files out or dismiss findings, so every repor
 ## Run the tests
 
 ```bash
-.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pip install -r requirements-dev.txt
 ./check
 ```
 

@@ -88,7 +88,7 @@ def machine_paths(project: Project) -> Iterator[Finding]:
 
 @check("GIT-01")
 def commit_history(project: Project) -> Iterator[Finding]:
-    if not project.has_git:
+    if not project.has_git or not project.has_commits:
         return
     subjects = project.git("log", f"-{RECENT_COMMITS}", "--no-merges", "--format=%s").splitlines()
     vague = [subject for subject in subjects if VAGUE.match(subject.strip())]

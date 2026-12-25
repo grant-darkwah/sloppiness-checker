@@ -5,7 +5,9 @@ import re
 import warnings
 from collections import defaultdict
 from collections.abc import Iterator
+from itertools import chain
 
+from ..code_tree import read_code, walk
 from ..model import Finding
 from ..project import Project, SourceFile
 from .registry import by_file, check
@@ -16,6 +18,7 @@ LOG_CALLS = {"exception", "error", "warning", "critical", "info", "debug", "log"
 SKIPPED_NAMES = {"i", "j", "k", "n", "_", "x", "y", "e", "f"}
 OPENING_CALLS = {"connect", "create_engine", "getOrCreate", "read_csv", "read_parquet", "read_sql", "urlopen"}
 COLUMN_LIMIT = 90
+CAN_BE_DESCRIBED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 # One-off work and tests, where rules about production code don't apply.
@@ -25,12 +28,9 @@ EXPLORING = re.compile(r"(?i)experiment|explor|investigat|notebook|analysis|(?:^
 def parse(file: SourceFile) -> ast.Module | None:
     """Parse once per file. Code that can't be read is reported by unreadable_code."""
     if "_tree" not in file.__dict__:
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                file.__dict__["_tree"] = ast.parse(file.text)
-        except (SyntaxError, ValueError, RecursionError):
-            file.__dict__["_tree"] = None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            file.__dict__["_tree"] = read_code(file.text)
     return file.__dict__["_tree"]
 
 
@@ -42,12 +42,12 @@ def nodes(project: Project, *kinds: type) -> Iterator[tuple[SourceFile, ast.AST]
             continue
         if "_nodes" not in file.__dict__:
             by_kind = defaultdict(list)
-            for position, node in enumerate(ast.walk(tree)):
+            for position, node in enumerate(walk(tree)):
                 by_kind[type(node)].append((position, node))
             file.__dict__["_nodes"] = by_kind
         by_kind = file.__dict__["_nodes"]
-        chosen = [item for kind in by_kind if issubclass(kind, kinds) for item in by_kind[kind]]
-        for _, node in sorted(chosen, key=lambda item: item[0]):
+        chosen = [by_kind[kind] for kind in by_kind if issubclass(kind, kinds)]
+        for _, node in chosen[0] if len(chosen) == 1 else sorted(chain(*chosen), key=lambda item: item[0]):
             yield file, node
 
 
@@ -59,21 +59,23 @@ def docstring_lines(file: SourceFile) -> set[int]:
     """Lines that belong to a description at the top of a file, class or function."""
     tree = parse(file)
     lines = set()
-    for node in ast.walk(tree) if tree else ():
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and ast.get_docstring(
-            node
-        ):
+    for node in walk(tree) if tree else ():
+        if isinstance(node, CAN_BE_DESCRIBED) and ast.get_docstring(node):
             lines.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
     return lines
 
 
 def called(node: ast.AST) -> str:
     """The full name of what a call calls, such as datetime.now."""
-    if isinstance(node, ast.Call):
-        return called(node.func)
+    if isinstance(node, ast.Name):
+        return node.id
     if isinstance(node, ast.Attribute):
         return f"{called(node.value)}.{node.attr}"
-    return node.id if isinstance(node, ast.Name) else ""
+    if not isinstance(node, ast.Call):
+        return ""
+    if "_called" not in node.__dict__:  # kept, because many checks ask for each call
+        node._called = called(node.func)
+    return node._called
 
 
 def keywords(node: ast.Call) -> set[str]:
@@ -110,10 +112,11 @@ def tests_that_cannot_fail(project: Project) -> Iterator[Finding]:
             if CHECK_CALL.match(name) and len(node.args) > 1 and is_true(node.args[-1]) and file.is_test:
                 yield finding("COR-03", file, node, f"{name}(..., True) passes whatever the result is", "certain")
         elif node.name.startswith("test_") and file.is_test:
-            words = {type(part).__name__ for part in ast.walk(node)}
-            calls = [called(part).rsplit(".", 1)[-1] for part in ast.walk(node) if isinstance(part, ast.Call)]
+            parts = walk(node)
+            words = {type(part).__name__ for part in parts}
+            calls = [called(part).rsplit(".", 1)[-1] for part in parts if isinstance(part, ast.Call)]
             checks = any(re.match(r"(?i)assert|raises|fail|check|expect|verify|warns", name) for name in calls)
-            stops = any("check" in keywords(part) for part in ast.walk(node) if isinstance(part, ast.Call))
+            stops = any("check" in keywords(part) for part in parts if isinstance(part, ast.Call))
             if not words & {"Assert", "Raise"} and not checks and not stops:
                 yield finding("COR-03", file, node, f"{node.name} checks nothing", "certain")
 
@@ -203,7 +206,7 @@ def files_opened_without_a_check(project: Project) -> Iterator[Finding]:
 
 def is_quiet(handler: ast.ExceptHandler) -> bool:
     """True when the handler neither re-raises, logs, returns a value, nor uses the error."""
-    for node in ast.walk(ast.Module(body=handler.body, type_ignores=[])):
+    for node in walk(ast.Module(body=handler.body, type_ignores=[])):
         if isinstance(node, ast.Raise) or (handler.name and isinstance(node, ast.Name) and node.id == handler.name):
             return False
         if isinstance(node, ast.Call) and called(node).rsplit(".", 1)[-1] in LOG_CALLS:
@@ -215,7 +218,7 @@ def tries_in_turn(project: Project) -> set[int]:
     """Handlers in a loop that tries one option after another, such as date formats, until one works."""
     found = set()
     for _, loop in nodes(project, ast.For):
-        for part in ast.walk(loop):
+        for part in walk(loop):
             if isinstance(part, ast.Try) and any(isinstance(item, ast.Return | ast.Break) for item in part.body):
                 found.update(id(handler) for handler in part.handlers)
     return found
@@ -352,8 +355,8 @@ def joined_values(project: Project) -> Iterator[Finding]:
                 )
                 break
         elif isinstance(query, ast.BinOp) and isinstance(query.op, ast.Mod | ast.Add):
-            if any(isinstance(part, ast.Constant) and isinstance(part.value, str) for part in ast.walk(query)):
-                names = [part.id for part in ast.walk(query) if isinstance(part, ast.Name) and not part.id.isupper()]
+            if any(isinstance(part, ast.Constant) and isinstance(part.value, str) for part in walk(query)):
+                names = [part.id for part in walk(query) if isinstance(part, ast.Name) and not part.id.isupper()]
                 if names:
                     yield finding("GOV-07", file, node, f"'{names[0]}' is joined into the SQL text", "likely")
 
@@ -426,7 +429,7 @@ def work_done_on_import(project: Project) -> Iterator[Finding]:
             continue
         for node in tree.body:
             if isinstance(node, ast.Expr | ast.Assign | ast.With | ast.For):
-                calls = [called(part).rsplit(".", 1)[-1] for part in ast.walk(node) if isinstance(part, ast.Call)]
+                calls = [called(part).rsplit(".", 1)[-1] for part in walk(node) if isinstance(part, ast.Call)]
                 if OPENING_CALLS & set(calls):
                     yield finding("STR-08", file, node, "Importing this file opens a connection or reads data")
                     break
@@ -566,7 +569,7 @@ def short_names(project: Project) -> Iterator[Finding]:
             names, line = [node.arg], node.lineno
         else:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names = [part.id for target in targets for part in ast.walk(target) if isinstance(part, ast.Name)]
+            names = [part.id for target in targets for part in walk(target) if isinstance(part, ast.Name)]
             line = node.lineno
         for name in names:
             if len(name) == 1 and name.lower() not in SKIPPED_NAMES:

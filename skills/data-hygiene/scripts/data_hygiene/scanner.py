@@ -6,22 +6,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import sqltext, yamltext
 from .checks import covered_rules, run_checks
 from .checks.governance import secrets_in_files
+from .inputs import InputError, part, read_json
 from .model import RISKS, Finding, rules, seal_of
 from .project import SUPPLIED_FOLDERS, LeftOut, Project, SourceFile
 from .redact import HIDDEN, NO_VALUES, SecretValues, redact, redact_reason
 from .secret_lines import is_unusual, quote
 from .settings import SETTINGS_NAME, Exemption, Settings
 from .wording import one_line
-
-NEEDS_SQL_PARSER = ("COR-07", "COR-21", "DQ-01", "PERF-01", "STR-02", "DBT-03", "DBT-04", "DBT-16")
-NEEDS_YAML_READER = (
-    *(f"DBT-{number:02}" for number in (1, 2, 4, 5, 6, 7, 11)),
-    *(f"GHA-{number:02}" for number in range(2, 10)),
-)
-
 
 CHECK_FAILED = "the check failed"
 
@@ -58,6 +51,8 @@ class Result:
     packs: set[str] = field(default_factory=set)
     not_chosen: int = 0
     reviewed: bool = False
+    no_ai: str = ""  # why the AI review is off, if a settings file turns it off
+    git_failed: bool = False
     rejected: list[str] = field(default_factory=list)  # review answers that didn't hold up
     repeated: list[Finding] = field(default_factory=list)  # from the review, on a line where the scanner has that rule
 
@@ -89,14 +84,14 @@ def scan(
     settings = settings or Settings()
     project = Project(root, excluded=settings.exclude, supplied=(*SUPPLIED_FOLDERS, *settings.supplied))
     raw, failed = run_checks(project, chosen, progress)
-    if sqltext.sqlglot:
-        # Only the statements a check tried to parse, and couldn't.
-        project.left_out.unparsed = [
-            f"{item.path}:{item.line}" for item in project.__dict__.get("_statements", []) if item.failed
-        ]
+    # Only the statements a check tried to parse, and couldn't.
+    project.left_out.unparsed = [
+        f"{item.path}:{item.line}" for item in project.__dict__.get("_statements", []) if item.failed
+    ]
     read = {file.path for file in [*project.files, *project.cells]}
     own = [path for path in read if path != SETTINGS_NAME and not project.is_supplied(path)]
     result = Result(project.root, left_out=project.left_out, files_read=len(read), files_judged=len(own))
+    result.no_ai = settings.no_ai
     # A whole-file copy already covers every query step repeated inside it.
     copies = {f.path for f in raw if f.rule_id == "STR-02" and f.evidence.startswith("copy of ")}
     raw = [f for f in raw if f.rule_id != "STR-02" or f.path not in copies or f.evidence.startswith("copy of ")]
@@ -126,11 +121,12 @@ def scan(
     result.packs = project.packs
     result.not_checked = not_checked(failed, project.packs)
     if not project.has_git:
-        result.not_checked["GIT-01"] = "the project isn't a git repository, so its history can't be read"
+        result.not_checked["GIT-01"] = project.no_git
     if chosen is not None:
         result.not_checked = {rule: why for rule, why in result.not_checked.items() if rule in chosen}
         result.not_chosen = len(set(rules()) - chosen)
     result.git_problems = sorted(set(project.git_problems))
+    result.git_failed = project.git_failed
     return result
 
 
@@ -162,10 +158,6 @@ def not_checked(failed: dict[str, str], packs: set[str]) -> dict[str, str]:
             reasons[rule.id] = f"{CHECK_FAILED}: {failed[rule.id]}"
         elif rule.id not in covered:
             reasons[rule.id] = "needs the AI review" if rule.check != "scan" else "not built yet"
-        elif sqltext.sqlglot is None and rule.id in NEEDS_SQL_PARSER:
-            reasons[rule.id] = "needs the sqlglot package (see requirements.txt)"
-        elif yamltext.yaml is None and rule.id in NEEDS_YAML_READER:
-            reasons[rule.id] = "needs the PyYAML package (see requirements.txt)"
     return reasons
 
 
@@ -177,4 +169,7 @@ def save_baseline(path: Path, result: Result) -> int:
 
 
 def load_baseline(path: Path) -> set[str]:
-    return set(json.loads(path.read_text(encoding="utf-8"))["fingerprints"])
+    marks = part(path, read_json(path, "--save-baseline", version=1), "fingerprints", list)
+    if not all(isinstance(mark, str) for mark in marks):
+        raise InputError(f"{path} is damaged: its fingerprints have to be text. Make it again with --save-baseline")
+    return set(marks)

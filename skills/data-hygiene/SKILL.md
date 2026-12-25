@@ -10,6 +10,12 @@ Finds problems in a data engineering project, ranks them by risk and suggests fi
 
 In every command below, `hygiene` means `"${CLAUDE_SKILL_DIR}/scripts/hygiene"`. It works from any folder.
 
+**Always start with `hygiene allowed "<project>"`, before you open, list or search any file of the project.** If it says no, the project's code mustn't be shared with an AI, and nothing below applies except this:
+
+1. Run `hygiene scan "<project>" --format markdown --output FILE`. Don't open that report, or any file of the project.
+2. Tell the user where the report is, and repeat the line that the command printed. It gives the number of findings, and any that a person has to confirm.
+3. Say that the AI review is off for this project, and which file turns it off. Only the user may change that.
+
 - **Asked to check, review or grade a project, or whether it's ready to submit:** do the full review.
 - **Asked for a quick check, or partway through the work:** do only the scan.
 - **No folder given:** use the current one.
@@ -50,6 +56,7 @@ Useful options:
 - `--format markdown --output FILE`: save a report. The file must be outside the project.
 - `--only CATEGORY`: check one category, such as `governance`. Repeat it for more.
 - `--all`: list every place, not only the first five for each rule.
+- `--fail-on critical` or `--fail-on high`: for automatic checks. It exits with 1 when a finding is that serious, and also for a dismissed one that no person has confirmed, or for anything that couldn't be checked.
 - `--save-baseline FILE`, then `--baseline FILE`: show only what's new since last time. The report still counts what's hidden, by risk.
 
 `hygiene explain REL-01` explains one rule.
@@ -88,6 +95,8 @@ rule = "REL-14"
 path = "scripts/one_off.py"
 reason = "Run once by hand, and watched"
 ```
+
+`ai_review = false`, above any exceptions, turns the AI review off for code that mustn't go to an AI service. It also counts when it's in a folder around the one you check, up to the top of the repository, or in a folder inside it.
 
 Paths name a whole file or folder. Everything they leave out is listed in the report.
 

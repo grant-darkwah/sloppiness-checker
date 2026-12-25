@@ -84,12 +84,15 @@ def read_link(text: str) -> tuple[str, str, str]:
     return match["owner"], match["repo"], branch
 
 
-def clean_environment() -> dict[str, str]:
-    """Keep the person's own git settings and passwords out of it, so only public projects can be read."""
+def clean_environment(home: Path) -> dict[str, str]:
+    """Keep the person's own git settings and passwords out of it, so only public projects can be read.
+
+    Git also takes logins from ~/.netrc, so it's told that home is another folder.
+    """
     kept = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SSH_", "GITHUB_", "GH_"))}
     return {
         **kept, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_ASKPASS": "", "LC_ALL": "C.UTF-8",
+        "GIT_ASKPASS": "", "LC_ALL": "C.UTF-8", "HOME": str(home),
     }  # fmt: skip
 
 
@@ -222,7 +225,8 @@ class Runner:
         started = time.monotonic()
         with log.open("wb") as out:
             process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=clean_environment(), cwd=log.parent,
+                command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=clean_environment(log.parent),
+                cwd=log.parent,
                 start_new_session=True,
             )  # fmt: skip
             try:

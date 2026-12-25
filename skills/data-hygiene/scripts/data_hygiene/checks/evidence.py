@@ -16,7 +16,7 @@ LONG_MONTHS = "January|February|March|April|June|July|August|September|October|N
 DAY_MONTH = re.compile(rf"\b(\d{{1,2}})\s+(?:{LONG_MONTHS}|{MONTHS})\b(?!\w)(?P<year>,?\s+20\d\d)?")
 SETTING = re.compile(r"`<?([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)>?`")
 FILE_NAME = re.compile(r"`([\w./-]+\.(?:md|sql|py|sh|txt|log|json|csv|ya?ml|png|pdf|ipynb|dbml))(?::\d+)?`")
-LINK = re.compile(r"\[[^\]]*\]\(<?([^)\s>#]+)(?:#[^)]*)?>?\)")
+LINK = re.compile(r"\[[^\]]{0,500}+\]\(<?([^)\s>#]{1,500}+)(?:#[^)]{0,500})?>?\)")
 EVIDENCE_FOLDERS = {"evidence", "results", "benchmarks"}
 PACKAGE_MODULES = {
     "psycopg2-binary": "psycopg2", "python-dotenv": "dotenv", "scikit-learn": "sklearn", "pyyaml": "yaml",

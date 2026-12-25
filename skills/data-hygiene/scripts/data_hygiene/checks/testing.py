@@ -4,6 +4,7 @@ import ast
 import re
 from collections.abc import Iterator
 
+from ..code_tree import walk
 from ..model import Finding
 from ..project import Project, SourceFile
 from .airflow import dag_files, tasks
@@ -33,7 +34,7 @@ def code_without_tests(project: Project) -> Iterator[Finding]:
     for file in project.python:
         tree = parse(file)
         if tree and not file.cell and not is_one_off(file):
-            counts[file.path] = sum(isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in ast.walk(tree))
+            counts[file.path] = sum(isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in walk(tree))
     if sum(counts.values()) >= ENOUGH_FUNCTIONS:
         # Code that makes up sample data matters least, so name it only when there's nothing else.
         most = max(sorted(counts), key=lambda path: (not MAKES_SAMPLES.search(path), counts[path]))
@@ -48,9 +49,9 @@ def tests_skipped_silently(project: Project) -> Iterator[Finding]:
         tree = parse(file)
         if tree is None or not TEST_FILE.search(file.path):
             continue
-        calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
-        for node in ast.walk(tree):
-            marks = node.decorator_list if isinstance(node, ast.FunctionDef | ast.ClassDef) else ()
+        calls = {id(node.func): node for node in walk(tree) if isinstance(node, ast.Call)}
+        for node in walk(tree):
+            marks = node.decorator_list if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else ()
             uses = [mark for mark in marks if SKIPS.search(called(mark))]
             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and SKIPS.search(called(node.value)):
                 uses.append(node.value)
@@ -73,9 +74,11 @@ def has_reason(use: ast.AST) -> bool:
 def failed_checks_ignored(project: Project) -> Iterator[Finding]:
     """A data check that only records its result lets bad data carry on."""
     found = []
+    tools = {file.label: ("great_expectations" in file.text, "soda" in file.text) for file in project.python}
     for file, node in nodes(project, ast.Call):
         name = called(node)
-        if "great_expectations" in file.text and RUNS_CHECKS.search(name) or "soda" in file.text and name == "scan.execute":
+        expectations, soda = tools[file.label]
+        if expectations and RUNS_CHECKS.search(name) or soda and name == "scan.execute":
             if not ACTS_ON_RESULT.search(file.text) and not file.is_test:
                 message = "The result of this data check is never looked at, so bad data carries on"
                 found.append(Finding("DQ-18", file.label, node.lineno, message, name))
@@ -100,7 +103,7 @@ def dags_never_loaded_in_a_test(project: Project) -> Iterator[Finding]:
 def task_scopes(file: SourceFile) -> Iterator[tuple[str, ast.AST]]:
     """The code of each task: its own function, or the settings of its operator."""
     tree = parse(file)
-    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    functions = {node.name: node for node in walk(tree) if isinstance(node, ast.FunctionDef)}
     for node, name, _ in tasks(file):
         yield name, node
         for word in node.keywords if isinstance(node, ast.Call) else ():
@@ -120,7 +123,7 @@ def files_shared_on_one_machine(project: Project) -> Iterator[Finding]:
         }  # fmt: skip
         users: dict[str, dict[str, int]] = {}
         for name, scope in task_scopes(file):
-            for node in ast.walk(scope):
+            for node in walk(scope):
                 text = shared.get(node.id, "") if isinstance(node, ast.Name) else getattr(node, "value", "")
                 for path in re.findall(r"(?<![\w/])/tmp/[\w./-]*\w", text) if isinstance(text, str) else ():
                     users.setdefault(path, {}).setdefault(name, node.lineno)

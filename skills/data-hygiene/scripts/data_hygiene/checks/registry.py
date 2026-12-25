@@ -5,8 +5,10 @@ from collections.abc import Callable, Iterable, Iterator
 from ..model import Finding
 from ..project import Project
 from ..redact import redact
+from ..time_limit import time_limit
 
 Check = Callable[[Project], Iterable[Finding]]
+CHECK_SECONDS = 120
 CHECKS: list[tuple[tuple[str, ...], Check]] = []
 
 
@@ -38,7 +40,8 @@ def run_checks(
         if progress:
             progress(number, len(wanted))
         try:
-            findings.extend(f for f in function(project) if chosen is None or f.rule_id in chosen)
+            with time_limit(CHECK_SECONDS):
+                findings.extend(f for f in function(project) if chosen is None or f.rule_id in chosen)
         except Exception as error:  # noqa: BLE001 - reported to the user as "not checked"
             # The error can quote the line it stopped on, and that line can hold a password.
             reason = redact(f"{type(error).__name__} in {function.__name__}: {error}")

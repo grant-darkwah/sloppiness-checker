@@ -5,6 +5,7 @@ Each name such as DB_PASSWORD is found first, then the way it's given a value, t
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from typing import NamedTuple
 
 from .redact import EVERYDAY_MIX, PRIVATE_KEY, looks_random
@@ -14,6 +15,11 @@ from .service_keys import MARKERS, SECRET_PATTERNS
 MAYBE_A_NAME = re.compile(
     r"pass|pwd?|secret|token|identified|(?:api|access|fernet|service|account)[_.-]?key|app_?id|mot_de|kennwort|contrase"
 )
+# What each of those starts with. Looking for plain words first is about ten times quicker.
+STARTS_A_NAME = (
+    "pass", "pw", "secret", "token", "identified", "api", "access", "fernet", "service", "account", "app", "mot_de",
+    "kennwort", "contrase",
+)  # fmt: skip
 NAME_WORD = re.compile(
     r"(?i)pass(?:word|wd|phrase|code|wort)|mot_de_passe|kennwort|contrase[nñ]a|pwd|secret(?:\.key)?"
     r"|(?:api|access)[_.-]?key|fernet[_-]?key|(?<!max_)(?<!num_)token(?!i[sz])|(?P<sql>\bidentified\s+by\b)"
@@ -150,7 +156,8 @@ def find_secrets(text: str, *, settings_file: bool = False) -> list[tuple[int, s
     return sorted({(place.start, place.kind) for place in secret_places(text, settings_file=settings_file)})
 
 
-def secret_places(text: str, *, settings_file: bool = False) -> list[Place]:
+@lru_cache(maxsize=5000)  # copies of a file, and its versions in git, often hold the same text
+def secret_places(text: str, *, settings_file: bool = False) -> tuple[Place, ...]:
     found = []
     for kind, pattern in SECRET_PATTERNS.items():
         if not any(marker in text for marker in MARKERS[kind]) or (kind == "password in a URL" and "@" not in text):
@@ -163,7 +170,22 @@ def secret_places(text: str, *, settings_file: bool = False) -> list[Place]:
                 block = PRIVATE_KEY.match(text, match.start()) if kind == "private key" else None
                 found.append(Place(match.start(), (block or match).end(), kind, match[0]))
     found += named_values(text, settings_file=settings_file)
-    return sorted(set(found))
+    return tuple(sorted(set(found)))
+
+
+def possible_names(lowered: str) -> Iterator[int]:
+    """Where a name could start, in the same order and without overlaps, as MAYBE_A_NAME.finditer would find them."""
+    starts = []
+    for word in STARTS_A_NAME:
+        at = lowered.find(word)
+        while at >= 0:
+            starts.append(at)
+            at = lowered.find(word, at + 1)
+    end = 0
+    for start in sorted(starts):
+        if start >= end and (match := MAYBE_A_NAME.match(lowered, start)):
+            end = match.end()
+            yield start
 
 
 def named_values(text: str, *, settings_file: bool) -> Iterator[Place]:
@@ -171,8 +193,8 @@ def named_values(text: str, *, settings_file: bool) -> Iterator[Place]:
     lowered = text.lower()
     if len(lowered) != len(text):  # a few letters, such as the Turkish I with a dot, become two
         lowered = "".join(letter.lower() if len(letter.lower()) == 1 else letter for letter in text)
-    for place in MAYBE_A_NAME.finditer(lowered):
-        word = NAME_WORD.match(text, place.start())
+    for place in possible_names(lowered):
+        word = NAME_WORD.match(text, place)
         if not word:
             continue
         start = word.start()

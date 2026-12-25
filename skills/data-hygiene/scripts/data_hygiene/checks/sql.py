@@ -4,9 +4,10 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 
+from ..code_tree import python_strings
 from ..model import Finding
 from ..project import Project, SourceFile
-from ..sqltext import Statement, exp, looks_like_sql, python_strings, split_statements
+from ..sqltext import Statement, exp, looks_like_sql, split_statements
 from .dbt import each_model
 from .python_code import EXPLORING, is_one_off, parse
 from .registry import by_file, check
@@ -45,11 +46,13 @@ def statements(project: Project) -> list[Statement]:
 
 
 def in_files(project: Project) -> dict[str, list[Statement]]:
-    grouped = defaultdict(list)
-    for item in statements(project):
-        if not item.embedded:
-            grouped[item.path].append(item)
-    return grouped
+    if "_in_files" not in project.__dict__:
+        grouped = defaultdict(list)
+        for item in statements(project):
+            if not item.embedded:
+                grouped[item.path].append(item)
+        project.__dict__["_in_files"] = dict(grouped)
+    return project.__dict__["_in_files"]
 
 
 def short(text: str, limit: int = 110) -> str:
@@ -174,7 +177,7 @@ def loads_that_repeat(project: Project) -> Iterator[Finding]:
         if clears or creates:
             continue
         copies = list(COPY_IN.finditer(file.text))
-        inserts = [item for item in in_files(project)[file.path] if item.is_kind(r"INSERT\s+INTO")]
+        inserts = [item for item in in_files(project).get(file.path, ()) if item.is_kind(r"INSERT\s+INTO")]
         if copies:
             keys = primary_keys(project)
             open_copies = [match for match in copies if not key_is_loaded(match, keys)]
@@ -195,22 +198,20 @@ def loads_that_repeat(project: Project) -> Iterator[Finding]:
 
 @check("REL-02")
 def loads_without_transaction(project: Project) -> Iterator[Finding]:
+    # psql can also add the transaction from outside: psql --single-transaction -f load.sql
     callers = [*project.shell, *project.documents, *project.sql]
+    single = "\n".join(
+        line for caller in callers for line in caller.lines if re.search(r"--single-transaction|\s-1\b", line)
+    )
     # Python code that runs the file inside its own transaction.
     managed = "\n".join(
         file.text for file in project.python if re.search(r"\.transaction\(|\.commit\(|\.begin\(", file.text)
     )
     for file in project.sql:
         copies = [file.line_of(match.start()) for match in COPY_IN.finditer(file.text)]
-        writes = [item.line for item in in_files(project)[file.path] if item.is_kind(WRITES)]
+        writes = [item.line for item in in_files(project).get(file.path, ()) if item.is_kind(WRITES)]
         lines = sorted({*copies, *writes})
-        # psql can also add the transaction from outside: psql --single-transaction -f load.sql
-        wrapped = any(
-            file.name in line and re.search(r"--single-transaction|\s-1\b", line)
-            for caller in callers
-            for line in caller.lines
-        )
-        wrapped = wrapped or file.name in managed
+        wrapped = file.name in single or file.name in managed
         if len(lines) > 1 and not wrapped and not re.search(r"(?im)^\s*(?:BEGIN|START\s+TRANSACTION)\b", file.text):
             message = f"{len(lines)} separate writes with no transaction around them"
             yield Finding("REL-02", file.path, lines[0], message, short(file.line(lines[0])), "certain")
@@ -222,7 +223,11 @@ def guards_switched_off(project: Project) -> Iterator[Finding]:
         r"(?i)\bDISABLE\s+TRIGGER\b|session_replication_role\s*=\s*'?replica|FOREIGN_KEY_CHECKS\s*=\s*0"
         r"|\bNOCHECK\s+CONSTRAINT\b|\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b"
     )
+    words = ("disable", "session_replication_role", "foreign_key_checks", "nocheck")
     for file in [*project.sql, *project.shell, *project.python]:
+        lowered = file.text.lower()
+        if not any(word in lowered for word in words):
+            continue
         for match in pattern.finditer(file.text):
             line = file.line_of(match.start())
             if not re.match(r"\s*(?:--|#)", file.line(line)):
