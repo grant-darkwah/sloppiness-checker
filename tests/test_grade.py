@@ -10,7 +10,7 @@ from examples import FAKE_VALUE
 from helpers import project, run, write
 
 from data_hygiene.checks import covered_rules
-from data_hygiene.grading import WEIGHTS, grade, points, totals
+from data_hygiene.grading import WEIGHTS, grade, most_points, points, totals
 from data_hygiene.model import CATEGORIES, Finding, rules
 from data_hygiene.project import Project
 from data_hygiene.review import combine, load_review, questions
@@ -167,6 +167,12 @@ class Grades(unittest.TestCase):
                     path.write_text(json.dumps({"version": 1, "answers": {}, "levels": {name: entry}}), encoding="utf-8")
                     review = load_review(path, Project(folder))
                     self.assertEqual((len(review.levels), len(review.rejected)), (kept, 1 - kept))
+
+    def test_the_report_says_the_most_that_can_be_lost(self):
+        worst = sum(points(name, 3) for name in WEIGHTS)
+        self.assertAlmostEqual(most_points(), worst)
+        with project(CODE) as folder:
+            self.assertIn(f"any project can lose here is {worst:.2f}.", run("report", folder, "--lab-marks")[1])
 
     def test_a_grade_without_a_review_says_so(self):
         with project(CODE) as folder:

@@ -206,8 +206,10 @@ def run_scan(options: argparse.Namespace) -> Outcome:
 
 
 def run_checklist(options: argparse.Namespace) -> Outcome:
-    result = scan(options.project, settings_for(options))
-    text = blank_review(result, left_out_lines(result.left_out, show_all=True), lab_marks=options.lab_marks)
+    settings = settings_for(options)
+    result, branches = scan(options.project, settings), open_project(options, settings).branch_facts()
+    left_out = left_out_lines(result.left_out, show_all=True)
+    text = blank_review(result, left_out, branches, lab_marks=options.lab_marks)
     to_judge = len(result.findings) + len(result.trial)
     return Outcome(text, f"questions to answer, and {to_judge} scan findings to confirm")
 

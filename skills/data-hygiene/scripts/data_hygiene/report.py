@@ -100,7 +100,7 @@ def left_out_lines(left_out: LeftOut, *, show_all: bool = False, name: Callable[
         kinds = Counter(Path(path).suffix.lower() or Path(path).name for path in left_out.not_opened)
         listed = ", ".join(f"{count} {shown_name(kind)}" for kind, count in kinds.most_common())
         count = plural(len(left_out.not_opened), "file")
-        lines.append(f"{count} not opened, because no check reads that kind: {listed}")
+        lines.append(f"{count} that the scanner didn't open, because none of its checks reads that kind: {listed}")
     if left_out.history:
         kinds = f"{', '.join(left_out.history[:-1])} and {left_out.history[-1]}"
         lines.append(f"Old passwords weren't searched for in the git history of {kinds}")

@@ -43,6 +43,11 @@ def points(category: str, level: int) -> float:
     return level * WEIGHTS[category] * POINTS_PER_STEP
 
 
+def most_points() -> float:
+    """What a project loses when every category is at the worst level."""
+    return sum(points(name, 3) for name in WEIGHTS)
+
+
 def suggested_level(finding: Finding) -> int:
     """The level this one finding points to on its own."""
     if finding.effective_risk == "critical" or finding.rule_id in SEEN_AT_LEVEL_3:

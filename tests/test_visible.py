@@ -12,6 +12,7 @@ from examples import FAKE_VALUE
 from helpers import commit, git, project, run, write
 
 from data_hygiene.checks.registry import CHECKS
+from data_hygiene.sqltext import Statement
 from data_hygiene.wording import prose
 
 HISTORY = ("feat: add the files",)
@@ -54,6 +55,44 @@ class LeftOut(Visible):
     def test_excluded_files_are_listed(self):
         with project({"a.py": "total = 1\n", "archive/old.sql": "SELECT 1;\n", SETTINGS: 'exclude = ["archive/"]\n'}) as folder:
             self.assert_in_every_scan(folder, "archive/old.sql", "exclude")
+
+    def test_the_reviewer_is_told_what_is_not_on_the_main_branch(self):
+        def branches(folder):
+            code, shown, error = run("checklist", folder)
+            self.assertEqual(code, 0, error)
+            return " ".join(json.loads(shown)["branches"])
+
+        with project({"a.py": "total = 1\n"}) as folder:
+            self.assertEqual(branches(folder), "")
+            git(folder, "init", "-q", "-b", "main")
+            self.assertEqual(branches(folder), "")
+            commit(folder)
+            self.assertIn("branch, main, that aren't on the main branch, main: 0.", branches(folder))
+            git(folder, "checkout", "-q", "-b", "report")
+            commit(folder, "docs: add the report")
+            commit(folder, "docs: finish the report")
+            self.assertIn("branch, report, that aren't on the main branch, main: 2.", branches(folder))
+            git(folder, "update-ref", "refs/remotes/origin/final", "HEAD~1")
+            git(folder, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/final")
+            self.assertIn("the main branch, origin/final: 1.", branches(folder))
+            git(folder, "checkout", "-q", "--detach")
+            self.assertIn("isn't known", branches(folder))
+
+    def test_text_for_people_is_not_called_unreadable_sql(self):
+        page = 'title("Select a film to see its rating and genre.")\nhint("Select a store, a month or a product "\n     "to compare them.")\n'
+        with project({"page.py": page}) as folder:
+            self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], [])
+        for broken in ("SELECT id name total FROM orders WHERE", "SELECT count(* AS total"):
+            with self.subTest(sql=broken), project({"page.py": f'run("""{broken}""")\n'}) as folder:
+                self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], ["page.py:1"])
+        with project({"page.sql": "SELECT a film to see its rating;\n"}) as folder:
+            self.assertEqual(scan_json(folder)["left_out"]["sql_not_parsed"], ["page.sql:1"])
+        for text, wanted in {
+            "Select a film to see its rating": True, "Create or choose a project": True, "Copy the link below": True,
+            "UPDATE orders SET total 1": False, "CREATE OR REPLACE VIEW sales AS total": False, "DROP TABLE a b c": False,
+        }.items():  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(Statement("page.py", 1, text, embedded=True).is_a_sentence, wanted)
 
     def test_an_exclude_that_matches_nothing_is_mentioned(self):
         with project({"a.py": "total = 1\n", SETTINGS: 'exclude = ["*.sql"]\n'}) as folder:

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .grading import Category, reasons, totals
+from .grading import Category, most_points, reasons, totals
 from .project import LeftOut
 from .report import entry_for, left_out_lines
 from .scanner import Result
@@ -37,7 +37,8 @@ def marks_markdown(result: Result, categories: list[Category], lab: str) -> str:
         "",
         "## Lab marks (experimental)",
         "",
-        f"**Expected: -{expected:.2f} points. Worst case: -{worst:.2f} points.**",
+        f"**Expected: -{expected:.2f} points. Worst case: -{worst:.2f} points.** The most that any project can lose"
+        f" here is {most_points():.2f}.",
         "",
         "This is an estimate worked out from past reviews, not the real grade. Use the risk levels above to decide"
         " what to fix.",
