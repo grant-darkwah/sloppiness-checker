@@ -11,10 +11,12 @@ from pathlib import Path
 from .inputs import InputError, read_text
 from .model import Finding, rules
 from .project import SKIPPED_FOLDERS
+from .time_limit import time_limit
 from .wording import one_line
 
 SETTINGS_NAME = ".data-hygiene.toml"
 MAX_SETTINGS_BYTES = 1_000_000
+SETTINGS_SECONDS = 10
 
 
 class SettingsError(InputError):
@@ -91,6 +93,12 @@ def read_exception(entry: object) -> Exemption:
     return Exemption(**{"path": "*", **entry})
 
 
+def read_toml(text: str) -> dict:
+    """A name with thousands of dots in it would take minutes to read."""
+    with time_limit(SETTINGS_SECONDS):
+        return tomllib.loads(text)
+
+
 def is_ordinary(path: Path) -> bool:
     """A file of a normal size, and not a link. A project could link its settings to anything on this computer."""
     found = path.lstat()
@@ -110,7 +118,7 @@ def why_no_ai(root: Path) -> str:
         places.append(Path(folder))
     for place in places:
         found = place / SETTINGS_NAME
-        if (found.exists() or found.is_symlink()) and (why := forbids_ai(found)):
+        if os.path.lexists(found) and (why := forbids_ai(found)):
             return f"{os.path.relpath(found, top)} {why}"
     return ""
 
@@ -122,7 +130,7 @@ def forbids_ai(path: Path) -> str:
         if not is_ordinary(path):
             return unreadable
         text = path.read_bytes()
-        return "says ai_review = false" if tomllib.loads(text.decode("utf-8-sig")).get("ai_review") is False else ""
+        return "says ai_review = false" if read_toml(text.decode("utf-8-sig")).get("ai_review") is False else ""
     except OSError:
         return unreadable
     except (ValueError, RecursionError):
@@ -139,17 +147,20 @@ def load_settings(path: Path | None, root: Path) -> Settings:
 def read_settings(path: Path | None, root: Path) -> Settings:
     chosen = path or root / SETTINGS_NAME
     if not path:
-        if not chosen.exists() and not chosen.is_symlink():
+        if not os.path.lexists(chosen):
             return Settings()
         if not is_ordinary(chosen):
             raise SettingsError(
                 f"{chosen} is a link, or too large to be a settings file, so it isn't read. Replace it with an ordinary"
                 " file, or name the one to use with --settings"
             )
+    text = read_text(chosen)
     try:
-        content = tomllib.loads(read_text(chosen))
-    except (tomllib.TOMLDecodeError, RecursionError) as error:
+        content = read_toml(text)
+    except (tomllib.TOMLDecodeError, RecursionError, TimeoutError) as error:
         raise SettingsError(f"{chosen} isn't a valid settings file: {error}") from error
+    except ValueError as error:
+        raise SettingsError(f"{chosen} isn't a valid settings file: a number in it is too long") from error
     try:
         if unknown := set(content) - {"exclude", "supplied", "exceptions", "ai_review"}:
             raise SettingsError(f"unknown settings: {', '.join(sorted(unknown))}")

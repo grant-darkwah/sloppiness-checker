@@ -3,6 +3,7 @@
 import io
 import json
 import random
+import re
 import string
 import tempfile
 import time
@@ -14,6 +15,7 @@ from unittest import mock
 from examples import FAKE_VALUE
 from helpers import project, scan
 
+from data_hygiene import password_finder, secret_lines
 from data_hygiene.checks import registry
 from data_hygiene.cli import main
 from data_hygiene.model import Finding
@@ -125,6 +127,57 @@ class Hiding(unittest.TestCase):
             with self.subTest(way=way):
                 once = redact(line.format(FAKE_VALUE))
                 self.assertEqual(once, redact(once))
+
+
+# One line for each way to log in that LOGIN knows. Each is only found because of one of the quick words.
+LOGINS = (
+    'auth=("etl", "{}")', "requirepass {}", 'Fernet("{}")', 'Minio("host", "etl", "{}")', 'jwt.encode(rows, "{}")',
+    'hmac.new(b"{}", rows)', 'server.login("etl", "{}")', 'URL.create("postgresql", "etl", "{}")', "masterauth {}",
+    "mc alias set lake http://lake:9000 etl {}", "echo {} | kinit etl", "lftp -e open etl,{}", "x_auth: {}",
+    "airflow users create etl {}", "INSERT INTO app_users VALUES (1, '{}')", "etl/{}@warehouse", 'connect("etl", "{}")',
+    "sqlplus etl/{}", "expdp etl/{}", "impdp etl/{}", "sqlldr etl/{}", "echo {} | sudo -S ls",
+    "['docker', 'password-stdin', '{}']", "echo etl:{} | chpasswd", "['gh', 'with-token', '{}']",
+    "https://hooks.slack.com/services/{}", "https://chat.example/webhook/{}", "prod.westus.logic.azure.com/{}",
+    "appid: {}", "app_id = {}", "x-functions-key: {}", "https://etl:{}@host/db",
+)  # fmt: skip
+LOGIN_OPTIONS = ("mysql -h db -p{}", "tool -u etl:{}", "tool --user etl:{}", "https://api.example/run?code={}")
+NAMES = (
+    "pass", "pwd", "pw", "secret", "token", "identified by", "api_key", "access-key", "fernet_key", "service_key",
+    "account.key", "app_id", "appid", "mot_de_passe", "kennwort", "contrasena",
+)  # fmt: skip
+
+
+class QuickLooks(unittest.TestCase):
+    """A quick look decides whether the slow search runs. If it's wrong, a password is shown."""
+
+    def test_every_way_to_log_in_is_still_hidden(self):
+        for line in (example.format(FAKE_VALUE) for example in (*LOGINS, *LOGIN_OPTIONS)):
+            with self.subTest(line=line):
+                self.assertTrue(secret_lines.LOGIN.search(line))
+                self.assertTrue(secret_lines.is_login(line))
+                self.assertTrue(secret_lines.is_login(line.upper()) or not secret_lines.LOGIN.search(line.upper()))
+
+    def test_every_quick_word_has_a_line_above_that_needs_it(self):
+        lines = [line.format("Harbour") for line in LOGINS]
+        for word in secret_lines.LOGIN_WORDS:
+            others = tuple(other for other in secret_lines.LOGIN_WORDS if other != word)
+            with self.subTest(word=word), mock.patch.object(secret_lines, "LOGIN_WORDS", others):
+                self.assertFalse(all(map(secret_lines.is_login, lines)))
+        with mock.patch.object(secret_lines, "LOGIN_SHAPES", re.compile("(?!)")):
+            for line in LOGIN_OPTIONS:
+                self.assertFalse(secret_lines.is_login(line.format("Harbour")), line)
+
+    def test_names_are_found_where_the_slow_search_finds_them(self):
+        def slow(text):
+            return [match.start() for match in password_finder.MAYBE_A_NAME.finditer(text)]
+
+        for text in (*NAMES, " ".join(NAMES), "".join(NAMES), "passpwpass_tokentoken apiapi_key"):
+            self.assertTrue(slow(text), text)
+            self.assertEqual(list(password_finder.possible_names(text)), slow(text))
+        for word in password_finder.STARTS_A_NAME:
+            others = tuple(other for other in password_finder.STARTS_A_NAME if other != word)
+            with self.subTest(word=word), mock.patch.object(password_finder, "STARTS_A_NAME", others):
+                self.assertTrue(any(list(password_finder.possible_names(name)) != slow(name) for name in NAMES))
 
 
 class StillReadable(unittest.TestCase):

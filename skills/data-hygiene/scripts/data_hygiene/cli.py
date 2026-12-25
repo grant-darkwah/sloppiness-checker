@@ -135,6 +135,9 @@ def can_write(target: Path | None) -> None:
         raise SettingsError(f"{target} is a folder. Give the name of a file to write")
     if target and not target.parent.is_dir():
         raise SettingsError(f"{target} can't be written, because the folder {target.parent} doesn't exist")
+    changed = target if target and target.exists() else target and target.parent
+    if changed and not os.access(changed, os.W_OK):
+        raise SettingsError(f"{target} can't be written, because you aren't allowed to change {changed}")
 
 
 def keep_from_ai(options: argparse.Namespace, why: str) -> None:
@@ -268,6 +271,8 @@ def main(arguments: list[str] | None = None) -> int:
             print(one_line(redact(allowed(options.project))))
             return 0
         outcome = COMMANDS[options.command](options)
+        # A file made by hand can hold half of a letter, which can't be written.
+        outcome = outcome._replace(text=outcome.text.encode("utf-8", "replace").decode("utf-8"))
         if options.output:
             options.output.write_text(outcome.text, encoding="utf-8")
             print(f"Written to {options.output}: {outcome.short}")

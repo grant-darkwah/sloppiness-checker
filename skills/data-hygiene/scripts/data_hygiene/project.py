@@ -192,7 +192,13 @@ class Project:
 
     @cached_property
     def has_commits(self) -> bool:
-        return bool(self.git("rev-list", "--all", "--max-count=1"))
+        """Whether there's a history to read. A damaged one is noted, so it isn't taken for a new project."""
+        if self.git("rev-list", "--all", "--max-count=1"):
+            return True
+        # A new project knows its branch, and a download that was cut off doesn't.
+        if not self.git("symbolic-ref", "HEAD"):
+            self.git_problems.append("the history is damaged, or its download stopped halfway")
+        return False
 
     @cached_property
     def no_git(self) -> str:

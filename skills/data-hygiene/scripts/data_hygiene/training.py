@@ -10,9 +10,10 @@ from .secret_lines import redact_brief
 LEVEL = re.compile(r"(?i)^\W*Sloppiness Level\s+(\d)")
 POINTS = re.compile(r"^\W*[−–-]?\s*(\d+(?:\.\d+)?)\s*pts?\b", re.I)
 REFERENCE = re.compile(
-    r"^\W*(?P<path>[^:—]*?[\w-]\.\w+|[\w./-]+/)(?::(?P<line>\d+))?(?P<rest>.*?)\s[—–]\s(?P<text>.+)$"
+    r"^\W*(?P<path>[^:—]*?[\w-]\.\w+|[\w./-]+/)(?::(?P<line>\d{1,9}))?(?P<rest>.*?)\s[—–]\s(?P<text>.+)$"
 )
 ROUNDING = 0.011
+MOST_MARKS = 1000  # a larger number, or one that isn't a number at all, means the file is damaged
 
 
 @dataclass
@@ -105,7 +106,10 @@ def is_whole(marks: dict) -> bool:
     """Whether everything that a comparison needs is there."""
 
     def has(entry: object, **kinds: type) -> bool:
-        return isinstance(entry, dict) and all(isinstance(entry.get(name), kind) for name, kind in kinds.items())
+        return isinstance(entry, dict) and all(
+            isinstance(value := entry.get(name), kind) and (kind is not number or abs(value) <= MOST_MARKS)
+            for name, kind in kinds.items()
+        )
 
     number = int | float
     return has(marks, categories=list, expected_total=number, worst_total=number) and all(

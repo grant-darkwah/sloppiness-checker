@@ -5,6 +5,7 @@
 Sturdier, faster, and ready for automatic checks. The scanner finds the same things as 0.6.0.
 
 - **A damaged file no longer ends in a Python error.** Every review, trace, baseline, saved report, brief or settings file that can't be used is refused by name, with the reason. One damaged answer in a review is listed in the report, and the rest still counts. Files saved by Windows Notepad work too.
+- **Nothing in a review or trace is lost without a word.** A finding could disappear when its rule was answered twice, or when a part's name was misspelt. The first is now refused, and the second is listed. A brief with no readable text is refused too.
 - **A missing package or an old Python stops the checker, with the steps to set it up.** Before, it carried on and skipped some checks.
 - **`--fail-on critical` or `--fail-on high`** makes `scan` and `report` exit with 1, so an automatic check can stop a change. It also fails for a dismissed finding that no person has confirmed, and for anything it couldn't check: an unreadable file, a check that broke, or a git history it couldn't read.
 - **`ai_review = false`** in a project's settings turns the AI review off, for code that mustn't be shared with an AI service. It covers every folder of the repository, and the new command `allowed` says whether an AI may read a project.
@@ -14,7 +15,7 @@ Sturdier, faster, and ready for automatic checks. The scanner finds the same thi
 - **Findings that somebody confirmed as harmless** are counted near the top of the report, with that person's name.
 - **The website no longer uses a GitHub login saved in `~/.netrc`,** and deletes its copy when you close the terminal.
 - **`docs/security.md`** says what the checker reads, what it sends, and how it treats a project you don't trust.
-- **About twice as fast.** Projects with about 100 files take 3 to 5 seconds on a laptop that isn't busy, and one with 402 takes about 11. The findings of 29 projects were compared, and all are the same.
+- **Faster on larger projects,** about 1.4 to 2 times for those with 90 files or more. Small ones take 1 to 3 seconds, as before. On a laptop that isn't busy, about 100 files take 3 to 6 seconds, and one project with 402 takes 11 to 15. The findings of 29 projects were compared, and all are the same.
 - A place that can't be written to is refused before the scan, not after it.
 
 ## 0.6.0 (24 December 2026)

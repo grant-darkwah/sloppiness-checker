@@ -31,8 +31,14 @@ def steps(root=ROOT):
     )
 
 
+def installed(module):
+    """Whether it can be imported. A folder that an uninstall left behind is found too, but holds no code."""
+    found = importlib.util.find_spec(module)
+    return found is not None and found.origin is not None
+
+
 def stop_if_missing():
-    lacking = problem(sys.version_info, importlib.util.find_spec)
+    lacking = problem(sys.version_info, installed)
     if lacking:
         print(f"hygiene: the checker needs {lacking}.\n{steps()}", file=sys.stderr)
         sys.exit(2)

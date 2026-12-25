@@ -67,7 +67,7 @@ From this folder:
 
 Use `--supplied` for anything the lab gave you, so it isn't judged as your work. `skills/data-hygiene/SKILL.md` lists the other options.
 
-On a laptop, a project with 100 files takes about 5 seconds and one with 400 about 10. A busy or hot laptop can take three times as long, and so can a long git history or very large SQL files.
+On a laptop, a project with 100 files takes about 5 seconds and one with 400 about 15. A busy or hot laptop can take three times as long, and so can a long git history or very large SQL files.
 
 ## Stop a change with serious problems
 

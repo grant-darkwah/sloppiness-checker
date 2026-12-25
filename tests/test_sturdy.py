@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,10 +12,13 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT, git, project, run
+from helpers import ROOT, commit, git, project, run
 
-from data_hygiene import needs, scanner
+from data_hygiene import needs, scanner, settings
 from data_hygiene.checks import registry
+from data_hygiene.inputs import InputError
+from data_hygiene.time_limit import time_limit
+from data_hygiene.tracing import MAX_BRIEF_BYTES, read_brief
 
 PROJECT = {"load.py": "import requests\nrequests.get(url)\n", "README.md": "# Orders\n\nLoads the orders.\n"}
 REAL_REVIEW = "Documentation & completeness\nSloppiness Level 1\n-0.36 pts\nREADME.md:1 — too short\n"
@@ -78,6 +82,11 @@ class DamagedFiles(unittest.TestCase):
         if name == "trace.json":
             content["requirements"][0].update(status="met", note="Seen", evidence=[entry])
         return content
+
+    def saved(self, content):
+        path = self.folder / "changed.json"
+        path.write_text(json.dumps(content), encoding="utf-8")
+        return path
 
     def use(self, name, text):
         """Use a damaged copy of the file, and return the exit code and the error message."""
@@ -146,12 +155,154 @@ class DamagedFiles(unittest.TestCase):
             self.assertEqual(code, 2, text)
             self.assertIn("settings.toml", errors)
 
+    def test_a_word_document_damaged_anywhere_is_refused_or_read(self):
+        markup = "<w:document><w:p><w:r><w:t>Submit the README &amp; tests.</w:t></w:r></w:p></w:document>"
+        path = self.folder / "brief.docx"
+        for kind in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with zipfile.ZipFile(path, "w", kind) as bundle:
+                bundle.writestr("word/document.xml", markup)
+                bundle.writestr("word/caf\u00e9.xml", "")
+            whole = path.read_bytes()
+            self.assertEqual(read_brief(path), "Submit the README & tests.")
+            for place in range(len(whole)):
+                path.write_bytes(whole[:place] + bytes([whole[place] ^ 0xFF]) + whole[place + 1 :])
+                try:
+                    read_brief(path)
+                except InputError as error:
+                    self.assertIn("brief.docx", str(error))
+
+    def test_a_word_document_with_a_password_or_too_much_in_it_is_refused(self):
+        path = self.folder / "brief.docx"
+        with zipfile.ZipFile(path, "w") as bundle:
+            bundle.writestr("word/document.xml", "<w:p>Hi</w:p>")
+        locked = bytearray(path.read_bytes())
+        locked[6] |= 1  # the mark for "needs a password", in the file's own entry and in the list at the end
+        locked[locked.index(b"PK\x01\x02") + 8] |= 1
+        path.write_bytes(locked)
+        with self.assertRaisesRegex(InputError, "without a password"):
+            read_brief(path)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("word/document.xml", " " * (MAX_BRIEF_BYTES * 4 + 1))
+        with self.assertRaisesRegex(InputError, "too large"):
+            read_brief(path)
+
+    def test_a_brief_with_no_text_is_refused(self):
+        with zipfile.ZipFile(self.folder / "blank.docx", "w") as bundle:
+            bundle.writestr("word/document.xml", "<w:p>Submit it</w:p>".encode("utf-16"))
+        (self.folder / "blank.md").write_text("\n---\n", encoding="utf-8")
+        for name in ("blank.docx", "blank.md"):
+            code, _, errors = run("trace", self.project, "--brief", self.folder / name)
+            self.assertEqual(code, 2, name)
+            self.assertIn("no text that can be read", errors)
+
+    def test_a_brief_or_settings_file_made_to_be_slow_is_not(self):
+        with zipfile.ZipFile(self.folder / "slow.docx", "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("word/document.xml", "<w:p>" * 400_000 + "<" * 400_000 + "a</w:p>")
+        with time_limit(20):
+            read_brief(self.folder / "slow.docx")
+        slow = {"a.py": "x = 1\n", ".data-hygiene.toml": ".".join("a" * 200_000) + " = 1\n"}
+        with project(slow) as folder, mock.patch.object(settings, "SETTINGS_SECONDS", 0.2):
+            code, _, errors = run("scan", folder)
+        self.assertEqual(code, 2)
+        self.assertIn("it took more than 0.2 seconds", errors)
+
+    def test_what_is_wrong_with_a_claim_is_said(self):
+        content = self.content("trace.json")
+        first = content["requirements"][0]
+        content["requirements"] = [
+            "x", {**first, "evidence": ["x"]}, {**first, "status": "done"}, {**first, "note": ""},
+            {**first, "evidence": [{"path": "load.py", "line": 1e400, "quote": "requests.get(url)"}]},
+        ]  # fmt: skip
+        output = run("trace", self.project, "--answers", self.saved(content))[1]
+        for problem in (
+            "requirement 1 isn't written the way", "requirement 2: its evidence isn't written the way",
+            "requirement 3: 'done' isn't a valid status", "requirement 4: 'met' has no note", "requirement 5: ",
+        ):  # fmt: skip
+            self.assertIn(problem, output)
+
+    def test_what_is_wrong_with_a_level_or_a_line_is_said(self):
+        content = self.content("review.json")
+        content["extra_findings"][0]["line"] = 1e400
+        content["levels"] = {"Reproducibility": {"level": 9, "reason": "Bad"}, "Reliability": 5}
+        output = run("report", self.project, "--lab-marks", "--review", self.saved(content), "--format", "json")[1]
+        dropped = "\n".join(json.loads(output)["review_answers_dropped"])
+        for problem in (
+            "its line isn't a whole number", "level for 'Reproducibility': it needs a known name",
+            "level for 'Reliability' isn't written the way",
+        ):  # fmt: skip
+            self.assertIn(problem, dropped)
+
     def test_a_place_that_cannot_be_written_is_refused_before_the_scan(self):
         for place, message in ((self.folder, "is a folder"), (self.folder / "none" / "a.md", "doesn't exist")):
             with mock.patch.object(scanner, "run_checks", side_effect=AssertionError("it scanned first")):
                 code, _, errors = run("scan", self.project, "--output", place)
             self.assertEqual(code, 2)
             self.assertIn(message, errors)
+        locked, folder = self.folder / "locked.md", self.folder / "locked"
+        locked.write_text("mine", encoding="utf-8")
+        folder.mkdir()
+        locked.chmod(0o400)
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        with mock.patch.object(scanner, "run_checks", side_effect=AssertionError("it scanned first")):
+            for target in (locked, folder / "report.md"):
+                code, _, errors = run("scan", self.project, "--output", target)
+                self.assertEqual(code, 2)
+                self.assertIn("aren't allowed to change", errors)
+
+    def test_a_name_given_twice_is_refused_because_one_would_be_lost(self):
+        entry = '{"status": "problem", "note": "Seen", "findings": []}'
+        fine = '{"status": "fine", "note": "Seen"}'
+        for text in (
+            f'{{"version": 1, "answers": {{"REL-14": {entry}, "REL-14": {fine}}}}}',
+            '{"version": 1, "answers": {}, "extra_findings": [{"rule": "REL-14"}], "extra_findings": []}',
+        ):
+            path = self.folder / "twice.json"
+            path.write_text(text, encoding="utf-8")
+            code, _, errors = run("report", self.project, "--review", path)
+            self.assertEqual(code, 2)
+            self.assertIn("twice in the same place", errors)
+
+    def test_a_misspelt_part_is_listed(self):
+        for name, command in {"review.json": "report", "trace.json": "trace"}.items():
+            content = self.content(name)
+            content["extra_finding"] = [{"rule": "REL-14"}]
+            option = "--review" if command == "report" else "--answers"
+            output = run(command, self.project, option, self.saved(content))[1]
+            self.assertIn("the part called 'extra_finding' isn't one the file asks for", output, name)
+
+    def test_a_named_file_without_a_name_is_listed(self):
+        content = self.content("trace.json")
+        content["named_files"] = [{"nam": "README.md"}, "missing.md", None]
+        output = run("trace", self.project, "--answers", self.saved(content))[1]
+        self.assertIn("named file 1 isn't written the way", output)
+        self.assertIn("named file 3 isn't written the way", output)
+        self.assertIn("missing.md", output)
+
+    def test_numbers_too_large_to_be_real_are_refused(self):
+        real = self.folder / "real.md"
+        for number in ("1" + "0" * 400, "1e400", "NaN", "9" * 5000):
+            for name in ("expected_total", "worst_total"):
+                text = json.dumps(self.content("grade.json"))
+                path = self.folder / "large.json"
+                path.write_text(re.sub(rf'("{name}": )[\d.-]+', rf"\g<1>{number}", text), encoding="utf-8")
+                code, _, errors = run("train", real, "--grade", path)
+                self.assertEqual(code, 2, number[:9])
+                self.assertNotIn("the checker itself broke", errors)
+                self.assertIn("large.json", errors)
+        settings = self.folder / "large.toml"
+        settings.write_text(f"exclude = {'9' * 5000}\n", encoding="utf-8")
+        self.assertIn("a number in it is too long", run("scan", self.project, "--settings", settings)[2])
+        long_line = self.folder / "long.md"
+        long_line.write_text(REAL_REVIEW.replace(":1 ", f":{'9' * 5000} "), encoding="utf-8")
+        self.assertEqual(run("train", long_line, "--grade", self.folder / "grade.json")[0], 0)
+
+    def test_half_of_a_letter_can_still_be_written(self):
+        content = self.content("grade.json")
+        content["lab_marks"]["categories"][0]["name"] = "\ud800"
+        written = self.folder / "compared.md"
+        for more in ((), ("--output", written)):
+            self.assertEqual(run("train", self.folder / "real.md", "--grade", self.saved(content), *more)[0], 0)
 
     def test_a_fault_in_the_checker_says_so_without_quoting_anything(self):
         with mock.patch("data_hygiene.cli.scan", side_effect=TypeError("a line of the project")):
@@ -194,6 +345,14 @@ class MissingPackages(unittest.TestCase):
         self.assertIn("this is 3.9", needs.problem((3, 9), lambda name: True))
         self.assertEqual(needs.problem((3, 12), lambda name: None).split(",")[0], "sqlglot and PyYAML")
         self.assertEqual(needs.problem((3, 12), lambda name: name != "yaml").split(",")[0], "PyYAML")
+
+    def test_a_folder_that_an_uninstall_left_behind_is_not_a_package(self):
+        self.assertTrue(needs.installed("yaml"))
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "leftover_package").mkdir()
+            with mock.patch.object(sys, "path", [folder, *sys.path]):
+                self.assertFalse(needs.installed("leftover_package"))
+        self.assertFalse(needs.installed("not_there_at_all"))
 
     def test_it_stops_with_the_steps_to_set_it_up(self):
         # -S leaves out installed packages, as in a Python that was never set up.
@@ -275,6 +434,23 @@ class FailOn(unittest.TestCase):
                 self.assertEqual(run("scan", folder, "--fail-on", "critical")[0], 1)
             git(folder, "config", "core.worktree", str(folder.parent))
             self.assertIn("its files are in another folder", run("scan", folder, "--fail-on", "critical")[2])
+
+    def test_a_damaged_history_is_not_taken_for_a_new_project(self):
+        cut_off = "ref: refs/heads/.invalid\n"  # what git leaves when a download stops halfway
+        damage = [((), "HEAD", cut_off), (("feat: add",), "HEAD", cut_off)]
+        damage += [(("feat: add",), "refs/heads/main", text) for text in ("nonsense\n", "1" * 40 + "\n")]
+        for commits, name, text in damage:
+            with self.subTest(file=name, commits=commits), project({"a.py": "x = 1\n"}) as folder:
+                git(folder, "init", "-q", "-b", "main")
+                for message in commits:
+                    commit(folder, message)
+                (folder / ".git" / name).write_text(text, encoding="utf-8")
+                code, output, errors = run("scan", folder, "--fail-on", "critical")
+                self.assertEqual(code, 1)
+                self.assertIn("git couldn't be read", errors)
+                self.assertIn("Part of the git history or file list", output[:400])
+                if not commits:
+                    self.assertIn("its download stopped halfway", errors)
 
     def test_a_folder_without_its_own_history_passes_and_says_so(self):
         with project({"etl/a.py": "x = 1\n"}, commits=["feat: add"]) as folder:

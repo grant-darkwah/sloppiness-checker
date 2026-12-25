@@ -12,6 +12,12 @@ from unittest import mock
 from helpers import project
 
 from data_hygiene import password_finder, secret_lines
+from data_hygiene.checks import registry
+from data_hygiene.checks.airflow import dag_files
+from data_hygiene.checks.python_code import called, parse
+from data_hygiene.checks.sql import in_files
+from data_hygiene.code_tree import walk
+from data_hygiene.project import Project
 from data_hygiene.scanner import scan
 
 SQL = """BEGIN;
@@ -31,6 +37,9 @@ def load_{name}(url, connection):
         connection.execute("INSERT INTO raw.{name}_orders VALUES (%s, %s)", (row["{name}_id"], row["{name}_amount"]))
     return len(rows)
 '''
+
+
+DAG = "from airflow import DAG\n\nwith DAG('daily', schedule='@daily') as dag:\n    pass\n"
 
 
 def many(count):
@@ -54,18 +63,44 @@ class Speed(unittest.TestCase):
         self.assertEqual(parse.call_count, 10)
 
     def test_copies_are_searched_for_passwords_once(self):
-        files = {f"copy{number}.yml": "db:\n  host: warehouse\n" * 50 for number in range(12)}
-        with project(files, commits=["feat: add", "docs: say why"]) as folder:
+        texts = ("db:\n  host: warehouse\n" * 50, "db:\n  host: lake\n" * 50)
+        files = {f"copy{number}.yml": texts[number % 2] for number in range(12)}
+        with project(files) as folder:
             scan(folder)
-        self.assertLessEqual(password_finder.secret_places.cache_info().misses, 2)
+        self.assertEqual(password_finder.secret_places.cache_info().misses, 2)
 
-    def test_the_work_grows_with_the_files_and_no_faster(self):
+    def test_what_many_checks_ask_for_is_worked_out_once(self):
+        with project({**many(4), "dags/daily.py": DAG}) as folder:
+            opened = Project(folder)
+            tree = parse(opened.python[0])
+            call = next(node for node in walk(tree) if isinstance(node, ast.Call))
+            self.assertIs(walk(tree), walk(tree))
+            self.assertIs(in_files(opened), in_files(opened))
+            self.assertIs(dag_files(opened), dag_files(opened))
+            self.assertEqual(len(dag_files(opened)), 1)
+            self.assertEqual(called(call), "DAG")
+            call._called = "kept"
+            self.assertEqual(called(call), "kept")
+
+    def test_an_ordinary_line_never_reaches_the_slow_search(self):
+        with mock.patch.object(secret_lines, "LOGIN") as slow:
+            for line in f"{SQL}{PYTHON}".replace("INSERT", "SELECT").replace("connection", "database").splitlines():
+                secret_lines.is_login(line)
+        slow.search.assert_not_called()
+
+    def test_the_work_of_each_check_grows_with_the_files_and_no_faster(self):
         steps = {}
-        for count in (10, 80, 320):  # the first one only gets everything loaded
-            with project(many(count)) as folder, cProfile.Profile() as profile:
-                scan(folder)
-            steps[count] = pstats.Stats(profile).total_calls
-        self.assertLess(steps[320] / steps[80], 4.4)
+        for count in (10, 40, 160):  # the first one only gets everything loaded
+            with project(many(count)) as folder:
+                opened = Project(folder)
+                for _, function in registry.CHECKS:
+                    with cProfile.Profile() as profile:
+                        list(function(opened))
+                    steps[function.__name__, count] = pstats.Stats(profile).total_calls
+        for _, function in registry.CHECKS:
+            few, many_files = steps[function.__name__, 40], steps[function.__name__, 160]
+            with self.subTest(check=function.__name__):
+                self.assertLess(many_files, 4.4 * few + 200)
 
 
 if __name__ == "__main__":
