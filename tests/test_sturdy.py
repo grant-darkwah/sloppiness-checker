@@ -111,7 +111,8 @@ class DamagedFiles(unittest.TestCase):
     def test_a_file_that_cannot_be_read_at_all_is_refused_by_name(self):
         unreadable = {
             "is empty": b" \n", "isn't valid JSON: line 1": b"{oops", "isn't UTF-8 text": '{"a": 1}'.encode("utf-16"),
-            "isn't a text file": b"\0", "nested too deeply": b"[" * 100_000, "isn't a file made by": b"[1]",
+            "isn't a text file": b"\0", "it's nested too deeply": b"[" * 100_000 + b"]" * 100_000,
+            "isn't a file made by": b"[1]",
         }  # fmt: skip
         for name in self.uses:
             for message, text in unreadable.items():
@@ -200,8 +201,20 @@ class DamagedFiles(unittest.TestCase):
             bundle.writestr("word/document.xml", "<w:p>" * 400_000 + "<" * 400_000 + "a</w:p>")
         with time_limit(20):
             read_brief(self.folder / "slow.docx")
+        # Newer versions of Python refuse this one themselves, and the others are stopped by the time limit.
         slow = {"a.py": "x = 1\n", ".data-hygiene.toml": ".".join("a" * 200_000) + " = 1\n"}
-        with project(slow) as folder, mock.patch.object(settings, "SETTINGS_SECONDS", 0.2):
+        with project(slow) as folder, time_limit(20), mock.patch.object(settings, "SETTINGS_SECONDS", 0.2):
+            code, _, errors = run("scan", folder)
+        self.assertEqual(code, 2)
+        self.assertIn(".data-hygiene.toml isn't a valid settings file", errors)
+
+    def test_settings_that_take_too_long_to_read_are_refused(self):
+        def endless(_):
+            while True:
+                pass
+
+        limits = mock.patch.object(settings, "SETTINGS_SECONDS", 0.2), mock.patch.object(settings.tomllib, "loads", endless)
+        with project({"a.py": "x = 1\n", ".data-hygiene.toml": "exclude = []\n"}) as folder, limits[0], limits[1]:
             code, _, errors = run("scan", folder)
         self.assertEqual(code, 2)
         self.assertIn("it took more than 0.2 seconds", errors)

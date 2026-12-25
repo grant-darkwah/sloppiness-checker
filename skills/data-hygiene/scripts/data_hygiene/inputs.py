@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+DEEPEST = 100  # the checker's own files have fewer than 10 levels
 MISSHAPEN = "isn't written the way the file asks for"  # said of one entry in a list
 
 
@@ -40,6 +41,21 @@ def named_once(pairs: list[tuple[str, object]]) -> dict:
     return content
 
 
+def is_too_deep(content: object) -> bool:
+    """How deep Python itself can read depends on the computer, so the limit is set here."""
+    level = [content]
+    for _ in range(DEEPEST):
+        level = [
+            inside
+            for item in level
+            if isinstance(item, dict | list)
+            for inside in (item.values() if isinstance(item, dict) else item)
+        ]
+        if not level:
+            return False
+    return True
+
+
 def read_json(path: Path, made_by: str, version: int | None = None) -> dict:
     """A file that one of the checker's own commands wrote, perhaps filled in since."""
     text = read_text(path)
@@ -51,8 +67,12 @@ def read_json(path: Path, made_by: str, version: int | None = None) -> dict:
         raise InputError(f"{path} has '{error}' twice in the same place. Join them, so neither is lost") from error
     except json.JSONDecodeError as error:
         raise InputError(f"{path} isn't valid JSON: line {error.lineno}, column {error.colno}: {error.msg}") from error
-    except (ValueError, RecursionError) as error:
-        raise InputError(f"{path} can't be read: a number in it is too long, or it's nested too deeply") from error
+    except RecursionError as error:
+        raise InputError(f"{path} can't be read: it's nested too deeply") from error
+    except ValueError as error:
+        raise InputError(f"{path} can't be read: a number in it is too long") from error
+    if is_too_deep(content):
+        raise InputError(f"{path} can't be read: it's nested too deeply")
     if not isinstance(content, dict) or (version is not None and content.get("version") != version):
         raise InputError(f"{path} isn't a file made by {made_by}")
     return content
